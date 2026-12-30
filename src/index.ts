@@ -14,6 +14,8 @@ export const usage = `
 - **npm 包地址**：[@deepseaxx/koishi-plugin-petpet-reko](https://www.npmjs.com/package/@deepseaxx/koishi-plugin-petpet-reko)
 
 > 首次启动默认会从远程仓库自动增量拉取模板与字体至 \`data/petpet-reko/\`；若服务器无法直连 GitHub，可配合 \`proxy-agent\`、填写镜像源或配置 \`extraTemplateDirs\` 挂载本地模板目录后执行 \`pet.reload\`。
+>
+> **QQ 官方机器人提示**：若在群设置「机器人可获取的群聊消息范围」中未设为「获取群内全部消息」（即仅通过 \`@机器人\` 触发），QQ 官方网关不会下发后续 \`@其他用户\` 的信息，此时 \`@其他人\` 会回退为发送者自己的头像；请开启「获取群内全部消息」后不带 \`@机器人\` 直接发送指令，或改用直接发图 / 引用带图消息。
 
 ### 指令说明
 

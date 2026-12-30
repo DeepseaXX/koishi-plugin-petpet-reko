@@ -51,7 +51,7 @@ export const Config: Schema<PetpetConfig> = Schema.intersect([
     ]).default('TEMPLATE').description('仅输入主指令不带模板名时的默认回复方式。'),
     defaultTemplate: Schema.string().default('').description('仅输入主指令时直接使用的指定模板（留空则按默认回复方式处理）。'),
     quotePlainTextAsTarget: Schema.boolean().default(true).description('回复纯文本消息且未 @ 他人时，自动将被回复者作为目标头像。'),
-  }).description('基础与触发'),
+  }).description('基础与触发（QQ 官方机器人需在群设置开启「获取群内全部消息」且不 @机器人 直接发送，才能稳定获取 @其他用户 的头像）'),
 
   Schema.object({
     nudgeProbability: Schema.number().min(0).max(1).step(0.05).default(0.3).description('戳一戳触发随机表情的默认概率（0~1）。'),
