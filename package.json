@@ -1,0 +1,70 @@
+{
+  "name": "@deepseaxx/koishi-plugin-petpet-reko",
+  "version": "0.1.0",
+  "description": "Zero-browser-dependency Koishi plugin refactored from Dituon/petpet for generating meme avatars and GIFs, compatible with adapter-qq and adapter-onebot.",
+  "main": "lib/index.js",
+  "typings": "lib/index.d.ts",
+  "files": [
+    "lib",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && esbuild src/index.ts --bundle --platform=node --target=node18 --format=cjs --external:koishi --external:@napi-rs/canvas --outfile=lib/index.js",
+    "build:types": "tsc -p tsconfig.json",
+    "build:js": "esbuild src/index.ts --bundle --platform=node --target=node18 --format=cjs --external:koishi --external:@napi-rs/canvas --outfile=lib/index.js",
+    "typecheck": "tsc -p tsconfig.check.json",
+    "test": "tsx --test tests/*.test.ts"
+  },
+  "keywords": [
+    "koishi",
+    "koishi-plugin",
+    "petpet",
+    "meme",
+    "gif",
+    "onebot",
+    "qq"
+  ],
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/DeepseaXX/koishi-plugin-petpet-reko.git"
+  },
+  "bugs": {
+    "url": "https://github.com/DeepseaXX/koishi-plugin-petpet-reko/issues"
+  },
+  "homepage": "https://github.com/DeepseaXX/koishi-plugin-petpet-reko#readme",
+  "engines": {
+    "node": ">=18.12.0"
+  },
+  "peerDependencies": {
+    "koishi": "^4.18.11"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^0.1.70",
+    "gifenc": "^1.0.3",
+    "gifuct-js": "^2.1.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.7",
+    "esbuild": "^0.23.1",
+    "koishi": "^4.18.11",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  },
+  "koishi": {
+    "description": {
+      "en": "Zero-browser-dependency meme & petpet generator refactored from Dituon/petpet, with native @napi-rs/canvas rendering and deep compatibility for adapter-qq and adapter-onebot.",
+      "zh": "基于 @napi-rs/canvas 原生渲染的零浏览器依赖摸摸头/表情包生成插件（重构自 Dituon/petpet），保留原版指令与操作手感，深度兼容 QQ 官方机器人与 OneBot 适配器。"
+    },
+    "service": {
+      "implements": [
+        "petpet"
+      ],
+      "optional": [
+        "database"
+      ]
+    }
+  },
+  "sideEffects": false
+}
