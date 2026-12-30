@@ -101,59 +101,74 @@ export class PetpetService extends Service {
 
     let fontCount = this.fontManager.scanDirectory(this.fontsDir)
 
-    const dirsToScan: string[] = [this.templatesDir]
-    for (const extra of this.options.extraTemplateDirs.filter(Boolean)) {
-      const resolvedExtra = path.resolve(extra)
-      const nestedTemplates = path.join(resolvedExtra, 'templates')
-      if (
-        fs.existsSync(nestedTemplates) &&
-        fs.statSync(nestedTemplates).isDirectory() &&
-        !fs.existsSync(path.join(resolvedExtra, 'template.json')) &&
-        !fs.existsSync(path.join(resolvedExtra, 'data.json'))
-      ) {
-        // 兼容直接填写解压后的仓库根目录（例如 petpet-templates-main）
-        const rootFonts = path.join(resolvedExtra, 'fonts')
-        if (fs.existsSync(rootFonts)) {
-          fontCount += this.fontManager.scanDirectory(rootFonts)
-        }
-        dirsToScan.push(nestedTemplates)
-      } else {
-        dirsToScan.push(resolvedExtra)
-      }
-    }
     const disabled = new Set(this.options.disabledTemplates)
 
-    for (const root of dirsToScan) {
-      const resolvedRoot = path.resolve(root)
-      if (!fs.existsSync(resolvedRoot)) continue
+    const loadSingleTemplate = (id: string, tplDir: string) => {
+      try {
+        const tpl = loadTemplateFromDir(id, tplDir)
+        if (!tpl) return false
 
-      // Also scan fonts inside extra template dirs (e.g. templates/fonts or ../fonts)
+        const override = this.options.metadataOverrides[tpl.id]
+        if (override) {
+          tpl.metadata = { ...tpl.metadata, ...override }
+        }
+        if (disabled.has(tpl.id)) {
+          tpl.metadata.hidden = true
+        }
+
+        this.templates.set(tpl.id, tpl)
+        return true
+      } catch (err) {
+        this.ctx.logger('petpet-reko').warn('Failed to load template %s: %s', id, (err as Error).message)
+        return false
+      }
+    }
+
+    const scanTemplatesDir = (root: string, depth = 0) => {
+      const resolvedRoot = path.resolve(root)
+      if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) return
+
+      // 兼容直接填写单个模板目录的情况
+      if (loadSingleTemplate(path.basename(resolvedRoot), resolvedRoot)) {
+        return
+      }
+
+      // 扫描当前目录下的 fonts 子目录
       const localFonts = path.join(resolvedRoot, 'fonts')
       if (fs.existsSync(localFonts)) {
         fontCount += this.fontManager.scanDirectory(localFonts)
       }
 
+      // 兼容直接填写解压后的仓库根目录（如 petpet-templates-main）
+      const nestedTemplates = path.join(resolvedRoot, 'templates')
+      if (depth === 0 && fs.existsSync(nestedTemplates) && fs.statSync(nestedTemplates).isDirectory()) {
+        scanTemplatesDir(nestedTemplates, depth + 1)
+      }
+
       const entries = fs.readdirSync(resolvedRoot, { withFileTypes: true })
       for (const entry of entries) {
-        if (!entry.isDirectory() || entry.name === 'fonts' || entry.name.startsWith('.')) continue
+        if (!entry.isDirectory() || entry.name === 'fonts' || entry.name === 'templates' || entry.name.startsWith('.')) {
+          continue
+        }
         const tplDir = path.join(resolvedRoot, entry.name)
-        try {
-          const tpl = loadTemplateFromDir(entry.name, tplDir)
-          if (!tpl) continue
-
-          const override = this.options.metadataOverrides[tpl.id]
-          if (override) {
-            tpl.metadata = { ...tpl.metadata, ...override }
+        const loaded = loadSingleTemplate(entry.name, tplDir)
+        // 兼容用户把整个仓库压缩包（如 petpet-templates-main）误放进 data/petpet-reko/templates/ 下
+        if (!loaded && depth === 0) {
+          const innerTemplates = path.join(tplDir, 'templates')
+          if (fs.existsSync(innerTemplates) && fs.statSync(innerTemplates).isDirectory()) {
+            const innerFonts = path.join(tplDir, 'fonts')
+            if (fs.existsSync(innerFonts)) {
+              fontCount += this.fontManager.scanDirectory(innerFonts)
+            }
+            scanTemplatesDir(innerTemplates, depth + 1)
           }
-          if (disabled.has(tpl.id)) {
-            tpl.metadata.hidden = true
-          }
-
-          this.templates.set(tpl.id, tpl)
-        } catch (err) {
-          this.ctx.logger('petpet-reko').warn('Failed to load template %s: %s', entry.name, (err as Error).message)
         }
       }
+    }
+
+    const dirsToScan: string[] = [this.templatesDir, ...this.options.extraTemplateDirs.filter(Boolean)]
+    for (const dir of dirsToScan) {
+      scanTemplatesDir(dir, 0)
     }
 
     // Build alias index
