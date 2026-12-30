@@ -78,27 +78,54 @@ function findClosingBrace(source: string, start: number): number {
   return -1
 }
 
-export interface DrawTextOptions {
+export interface TextLayoutOptions {
   text: string
-  x: number
-  y: number
   maxWidth?: number
   fontFamily: string
   fontFallbackChain: string
   size: number
-  minSize: number
+  minSize?: number
   maxSize: number
+  wrap: TextWrap
+  style: TextStyle
+}
+
+export interface TextLayoutResult {
+  fontSize: number
+  lines: string[]
+  lineHeight: number
+  width: number
+  height: number
+}
+
+export interface DrawTextOptions extends TextLayoutOptions {
+  x: number
+  y: number
+  minSize: number
   color: string
   strokeColor: string
   strokeSize: number
   align: TextAlign
   baseline: TextBaseline
-  wrap: TextWrap
-  style: TextStyle
   angle: number
   originX: number // 0..1
   originY: number // 0..1
   opacity: number
+}
+
+export function normalizeTextAlign(align?: string): 'left' | 'center' | 'right' {
+  const low = (align ?? 'left').toLowerCase()
+  if (low === 'middle' || low === 'center') return 'center'
+  if (low === 'right') return 'right'
+  return 'left'
+}
+
+export function normalizeTextBaseline(baseline?: string): 'top' | 'middle' | 'alphabetic' | 'bottom' {
+  const low = (baseline ?? 'top').toLowerCase()
+  if (low === 'center' || low === 'middle') return 'middle'
+  if (low === 'bottom') return 'bottom'
+  if (low === 'alphabetic') return 'alphabetic'
+  return 'top'
 }
 
 function buildFontString(size: number, style: TextStyle, family: string, fallbackChain: string): string {
@@ -133,19 +160,19 @@ function wrapLines(ctx: SKRSContext2D, text: string, maxWidth: number): string[]
   return lines
 }
 
-export function drawTextElement(ctx: SKRSContext2D, opts: DrawTextOptions): void {
-  if (!opts.text) return
-  ctx.save()
-  ctx.globalAlpha = Math.max(0, Math.min(1, opts.opacity))
+export function layoutTextElement(ctx: SKRSContext2D, opts: TextLayoutOptions): TextLayoutResult {
+  if (!opts.text) {
+    return { fontSize: Math.max(1, opts.size), lines: [], lineHeight: 0, width: 0, height: 0 }
+  }
 
-  let fontSize = opts.size
+  ctx.save()
+  let fontSize = Math.max(1, opts.size)
   let lines = opts.text.split(/\r?\n/)
 
   if (opts.wrap === 'zoom' && opts.maxWidth && opts.maxWidth > 0) {
-    let lo = Math.max(6, opts.minSize)
-    let hi = Math.max(lo, opts.maxSize)
+    const lo = Math.max(1, opts.minSize ?? opts.size)
+    const hi = Math.max(lo, opts.maxSize)
     fontSize = lo
-    // Find largest font size that fits within maxWidth
     for (let s = hi; s >= lo; s -= 1) {
       ctx.font = buildFontString(s, opts.style, opts.fontFamily, opts.fontFallbackChain)
       const w = Math.max(...lines.map((l) => ctx.measureText(l).width))
@@ -160,30 +187,47 @@ export function drawTextElement(ctx: SKRSContext2D, opts: DrawTextOptions): void
   }
 
   ctx.font = buildFontString(fontSize, opts.style, opts.fontFamily, opts.fontFallbackChain)
-  ctx.textAlign = opts.align
-  ctx.textBaseline = opts.baseline
+  const lineHeight = fontSize * 1.25
+  const width = lines.length > 0 ? Math.max(...lines.map((l) => ctx.measureText(l).width)) : 0
+  const height = lines.length * lineHeight
+  ctx.restore()
+
+  return { fontSize, lines, lineHeight, width, height }
+}
+
+export function drawTextElement(ctx: SKRSContext2D, opts: DrawTextOptions): void {
+  if (!opts.text) return
+  ctx.save()
+  ctx.globalAlpha = Math.max(0, Math.min(1, opts.opacity))
+
+  const { fontSize, lines, lineHeight } = layoutTextElement(ctx, opts)
+  const align = normalizeTextAlign(opts.align)
+  const baseline = normalizeTextBaseline(opts.baseline)
+
+  ctx.font = buildFontString(fontSize, opts.style, opts.fontFamily, opts.fontFallbackChain)
+  ctx.textAlign = align
+  ctx.textBaseline = baseline
   ctx.fillStyle = opts.color
 
-  const lineHeight = fontSize * 1.25
-  const totalHeight = lines.length * lineHeight
-
   if (opts.angle !== 0) {
-    ctx.translate(opts.x, opts.y)
+    const rx = opts.x + opts.originX
+    const ry = opts.y + opts.originY
+    ctx.translate(rx, ry)
     ctx.rotate((opts.angle * Math.PI) / 180)
-    ctx.translate(-opts.x, -opts.y)
+    ctx.translate(-rx, -ry)
   }
 
   let startY = opts.y
-  if (opts.baseline === 'middle' && lines.length > 1) {
+  if (baseline === 'middle' && lines.length > 1) {
     startY = opts.y - ((lines.length - 1) * lineHeight) / 2
-  } else if (opts.baseline === 'bottom' && lines.length > 1) {
+  } else if (baseline === 'bottom' && lines.length > 1) {
     startY = opts.y - (lines.length - 1) * lineHeight
   }
 
   for (let i = 0; i < lines.length; i++) {
     const ly = startY + i * lineHeight
     if (opts.strokeSize > 0) {
-      ctx.lineWidth = opts.strokeSize * 2
+      ctx.lineWidth = opts.strokeSize
       ctx.strokeStyle = opts.strokeColor
       ctx.lineJoin = 'round'
       ctx.strokeText(lines[i], opts.x, ly)
@@ -191,6 +235,5 @@ export function drawTextElement(ctx: SKRSContext2D, opts: DrawTextOptions): void
     ctx.fillText(lines[i], opts.x, ly)
   }
 
-  void totalHeight
   ctx.restore()
 }

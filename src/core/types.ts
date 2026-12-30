@@ -4,9 +4,9 @@ export type LengthValue = number | string
 
 export type FitType = 'fill' | 'contain' | 'cover' | 'none' | 'scale_down'
 
-export type TextAlign = 'left' | 'center' | 'right'
+export type TextAlign = 'left' | 'center' | 'middle' | 'right'
 
-export type TextBaseline = 'top' | 'middle' | 'alphabetic' | 'bottom'
+export type TextBaseline = 'top' | 'middle' | 'center' | 'alphabetic' | 'bottom'
 
 export type TextWrap = 'none' | 'break' | 'zoom'
 

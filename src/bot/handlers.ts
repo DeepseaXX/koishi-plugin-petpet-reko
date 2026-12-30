@@ -2,7 +2,7 @@ import { h, type Context, type Session } from 'koishi'
 import type { PetpetConfig } from '../config'
 import type { PetpetService } from '../service/service'
 import { AvatarResolver, LruImagePool } from './avatar-resolver'
-import { extractTargetsFromSession, parseSessionForPet } from './parser'
+import { extractImagesFromElements, extractTargetsFromSession, parseSessionForPet, parseTextOption, sanitizeTemplateToken } from './parser'
 import { isChannelAdmin, PermissionStore } from './permission-store'
 
 export function registerPetpetHandlers(
@@ -17,12 +17,7 @@ export function registerPetpetHandlers(
   // Cache incoming message images for quote fallback
   ctx.on('message', (session) => {
     if (!session.messageId || !session.elements?.length) return
-    const urls: string[] = []
-    for (const el of session.elements) {
-      if ((el.type === 'img' || el.type === 'image') && (el.attrs?.src || el.attrs?.url)) {
-        urls.push(String(el.attrs.src || el.attrs.url))
-      }
-    }
+    const urls = extractImagesFromElements(session.elements)
     if (urls.length > 0) {
       imagePool.set(session.messageId, urls)
     }
@@ -91,7 +86,10 @@ export function registerPetpetHandlers(
 
     if (allImageUrls.length > 0 && chCfg.imageEnabled) {
       for (const u of allImageUrls.slice(0, 4)) {
-        const buf = await resolver.downloadImage(u).catch(() => undefined)
+        const buf = await resolver.downloadImage(u).catch((err) => {
+          ctx.logger('petpet-reko').warn('Failed to download target image (%s): %s', u.slice(0, 120), (err as Error).message)
+          return undefined
+        })
         if (buf) targetBuffers.push(buf)
       }
     }
@@ -214,12 +212,15 @@ export function registerPetpetHandlers(
   const cmd = ctx
     .command(`${config.commandName} [template:string] [...args:string]`)
     .alias('表情', 'petpet')
-    .action(async ({ session }, template, ...args) => {
+    .option('text', '-t <text:string> 指定模板文本（含空格请加引号，多段用 | 分隔）')
+    .action(async ({ session, options }, template, ...args) => {
       if (!session) return
       const chCfg = await perms.getChannelConfig(session)
       if (!chCfg.commandEnabled) return
 
-      if (!template) {
+      const cleanTemplate = template ? sanitizeTemplateToken(template) : ''
+
+      if (!cleanTemplate) {
         if (config.defaultTemplate && service.getTemplate(config.defaultTemplate)) {
           await executeRenderAndSend(session, config.defaultTemplate, {
             atTargets: [],
@@ -234,12 +235,31 @@ export function registerPetpetHandlers(
         return
       }
 
-      if (!service.getTemplate(template)) {
-        return session.text('commands.pet.messages.not-found', [template])
+      let resolvedTemplateId = service.getTemplate(cleanTemplate)?.id
+      let prefixRestText = ''
+      if (!resolvedTemplateId) {
+        const prefixMatch = service.matchTemplatePrefix(cleanTemplate)
+        if (prefixMatch) {
+          resolvedTemplateId = prefixMatch.template.id
+          prefixRestText = prefixMatch.rest
+        }
+      }
+
+      if (!resolvedTemplateId) {
+        return session.text('commands.pet.messages.not-found', [cleanTemplate])
       }
 
       const targets = extractTargetsFromSession(session, args, (id) => imagePool.get(id))
-      await executeRenderAndSend(session, template, targets)
+      if (prefixRestText) {
+        targets.extraTokens = [prefixRestText, ...targets.extraTokens]
+        targets.rawExtraText = targets.extraTokens.join(' ')
+      }
+      if (typeof options?.text === 'string' && options.text.trim()) {
+        const parsedText = parseTextOption(options.text)
+        targets.extraTokens = parsedText.tokens
+        targets.rawExtraText = parsedText.raw
+      }
+      await executeRenderAndSend(session, resolvedTemplateId, targets)
     })
 
   // Subcommands: on / off
@@ -353,6 +373,10 @@ export function registerPetpetHandlers(
       const head = chCfg.commandHeadEnabled ? config.keyCommandHead : ''
       const parsed = parseSessionForPet(session, {
         hasTemplate: (t) => Boolean(service.getTemplate(t)),
+        matchTemplatePrefix: (input) => {
+          const m = service.matchTemplatePrefix(input, 2)
+          return m ? { templateId: m.template.id, rest: m.rest } : undefined
+        },
         commandHead: head || undefined,
         quotePoolLookup: (id) => imagePool.get(id),
       })

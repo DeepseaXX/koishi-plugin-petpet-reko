@@ -6,7 +6,7 @@ import { deformImageRGBA, toAbsoluteDeformCoords, type Point2D } from './deforme
 import { buildEvaluationOrder } from './dependency'
 import { applyFilterPipeline } from './filters'
 import { evaluateLength, type LengthContext } from './length'
-import { drawTextElement, expandTextTemplate } from './text'
+import { drawTextElement, expandTextTemplate, layoutTextElement } from './text'
 import type {
   BackgroundElementTemplate,
   CropSpec,
@@ -397,6 +397,40 @@ export async function renderTemplate(
     return null
   }
 
+  const measureCanvas = createCanvas(1, 1)
+  const measureCtx = measureCanvas.getContext('2d')
+
+  const resolveTextParams = (el: TextElementTemplate, frameIdx: number) => {
+    const rawText = pickFrameValue(el.text, frameIdx, '')
+    const expanded = expandTextTemplate(rawText, input.texts)
+    const tCoords: TextCoords = isPerFrameTextCoords(el.coords)
+      ? el.coords[frameIdx % el.coords.length]
+      : ((el.coords as TextCoords) ?? [0, 0])
+
+    const baseLenCtx: LengthContext = { vw: canvasW, vh: canvasH, cw: canvasW, ch: canvasH, vars }
+    const x = evaluateLength(tCoords[0] ?? 0, { ...baseLenCtx, basePercent: canvasW }, 0)
+    const y = evaluateLength(tCoords[1] ?? 0, { ...baseLenCtx, basePercent: canvasH }, 0)
+    const wrap = (pickFrameValue(el.wrap, frameIdx, 'none') as string).toLowerCase() as TextWrap
+    const maxWidth =
+      tCoords.length >= 3
+        ? evaluateLength(tCoords[2], { ...baseLenCtx, basePercent: canvasW }, 0)
+        : wrap !== 'none'
+          ? 200
+          : undefined
+
+    const fontFamily = pickFrameValue(
+      el.fontName ?? el.font_name ?? el.font,
+      frameIdx,
+      input.defaultFontFamily ?? 'MiSans',
+    )
+    const size = pickFrameValue(el.size ?? el.minSize ?? el.min_size, frameIdx, 16)
+    const minSize = pickFrameValue(el.minSize ?? el.min_size, frameIdx, size)
+    const maxSize = pickFrameValue(el.maxSize ?? el.max_size, frameIdx, 96)
+    const style = (pickFrameValue(el.style, frameIdx, 'plain') as string).toLowerCase() as TextStyle
+
+    return { expanded, x, y, maxWidth, fontFamily, size, minSize, maxSize, wrap, style }
+  }
+
   for (const nodeIdx of evalOrder) {
     if (nodeIdx === -1) {
       // Find first local src size if canvas width/height not specified
@@ -423,6 +457,26 @@ export async function renderTemplate(
         if (f) {
           vars[`${el.id}_width`] = f.width
           vars[`${el.id}_height`] = f.height
+        }
+      } else if (el.id && el.type === 'text') {
+        const p = resolveTextParams(el, 0)
+        if (!p.expanded) {
+          vars[`${el.id}_width`] = 0
+          vars[`${el.id}_height`] = 0
+        } else {
+          const layout = layoutTextElement(measureCtx, {
+            text: p.expanded,
+            maxWidth: p.maxWidth,
+            fontFamily: p.fontFamily,
+            fontFallbackChain: FONT_FALLBACK_CHAIN,
+            size: p.size,
+            minSize: p.minSize,
+            maxSize: p.maxSize,
+            wrap: p.wrap,
+            style: p.style,
+          })
+          vars[`${el.id}_width`] = layout.width
+          vars[`${el.id}_height`] = layout.height
         }
       }
     }
@@ -490,7 +544,8 @@ export async function renderTemplate(
 
     for (const el of template.elements) {
       const start = (el as { start?: number }).start ?? 0
-      const end = (el as { end?: number }).end ?? totalFrames - 1
+      const rawEnd = (el as { end?: number }).end
+      const end = rawEnd === undefined ? totalFrames - 1 : rawEnd < 0 ? totalFrames + rawEnd : rawEnd
       if (effectiveIdx < start || effectiveIdx > end) continue
 
       if (el.type === 'background') {
@@ -624,44 +679,55 @@ export async function renderTemplate(
       }
 
       if (el.type === 'text') {
-        const rawText = pickFrameValue(el.text, effectiveIdx, '')
-        const expanded = expandTextTemplate(rawText, input.texts)
-        if (!expanded) continue
+        const p = resolveTextParams(el, effectiveIdx)
+        if (!p.expanded) continue
 
-        const tCoords: TextCoords = isPerFrameTextCoords(el.coords)
-          ? el.coords[effectiveIdx % el.coords.length]
-          : ((el.coords as TextCoords) ?? [0, 0])
-
-        const baseLenCtx: LengthContext = { vw: canvasW, vh: canvasH, cw: canvasW, ch: canvasH, vars }
-        const x = evaluateLength(tCoords[0] ?? 0, { ...baseLenCtx, basePercent: canvasW }, 0)
-        const y = evaluateLength(tCoords[1] ?? 0, { ...baseLenCtx, basePercent: canvasH }, 0)
-        const maxWidth = tCoords.length >= 3 ? evaluateLength(tCoords[2], { ...baseLenCtx, basePercent: canvasW }, 0) : undefined
-
-        const fontFamily = pickFrameValue(el.fontName ?? el.font_name ?? el.font, effectiveIdx, input.defaultFontFamily ?? 'MiSans')
-        const size = pickFrameValue(el.size, effectiveIdx, 24)
-        const minSize = pickFrameValue(el.minSize ?? el.min_size, effectiveIdx, 16)
-        const maxSize = pickFrameValue(el.maxSize ?? el.max_size, effectiveIdx, size > 16 ? size : 96)
+        const angle = pickFrameValue(el.angle, effectiveIdx, 0)
+        let originX = 0
+        let originY = 0
+        if (angle !== 0 && el.origin !== undefined) {
+          const layout = layoutTextElement(measureCtx, {
+            text: p.expanded,
+            maxWidth: p.maxWidth,
+            fontFamily: p.fontFamily,
+            fontFallbackChain: FONT_FALLBACK_CHAIN,
+            size: p.size,
+            minSize: p.minSize,
+            maxSize: p.maxSize,
+            wrap: p.wrap,
+            style: p.style,
+          })
+          const originSpec = pickFrameValue(el.origin as OffsetSpec | OffsetSpec[] | undefined, effectiveIdx, 'left top')
+          const [ox, oy] = parseOffsetSpec(
+            originSpec,
+            { vw: canvasW, vh: canvasH, cw: layout.width, ch: layout.height, vars },
+            0,
+            0,
+          )
+          originX = ox
+          originY = oy
+        }
 
         drawTextElement(ctx, {
-          text: expanded,
-          x,
-          y,
-          maxWidth,
-          fontFamily,
+          text: p.expanded,
+          x: p.x,
+          y: p.y,
+          maxWidth: p.maxWidth,
+          fontFamily: p.fontFamily,
           fontFallbackChain: FONT_FALLBACK_CHAIN,
-          size,
-          minSize,
-          maxSize,
+          size: p.size,
+          minSize: p.minSize,
+          maxSize: p.maxSize,
           color: pickFrameValue(el.color, effectiveIdx, '#191919'),
           strokeColor: pickFrameValue(el.strokeColor ?? el.stroke_color, effectiveIdx, '#ffffff'),
           strokeSize: pickFrameValue(el.strokeSize ?? el.stroke_size, effectiveIdx, 0),
           align: pickFrameValue(el.align, effectiveIdx, 'left') as TextAlign,
-          baseline: pickFrameValue(el.baseline, effectiveIdx, 'alphabetic') as TextBaseline,
-          wrap: pickFrameValue(el.wrap, effectiveIdx, 'none') as TextWrap,
-          style: pickFrameValue(el.style, effectiveIdx, 'plain') as TextStyle,
-          angle: pickFrameValue(el.angle, effectiveIdx, 0),
-          originX: 0,
-          originY: 0,
+          baseline: pickFrameValue(el.baseline, effectiveIdx, 'top') as TextBaseline,
+          wrap: p.wrap,
+          style: p.style,
+          angle,
+          originX,
+          originY,
           opacity: pickFrameValue(el.opacity, effectiveIdx, 1),
         })
       }

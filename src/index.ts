@@ -14,6 +14,18 @@ export const usage = `
 - **npm 包地址**：[@deepseaxx/koishi-plugin-petpet-reko](https://www.npmjs.com/package/@deepseaxx/koishi-plugin-petpet-reko)
 
 > 首次启动默认会从远程仓库自动增量拉取模板与字体至 \`data/petpet-reko/\`；若服务器无法直连 GitHub，可配合 \`proxy-agent\`、填写镜像源或配置 \`extraTemplateDirs\` 挂载本地模板目录后执行 \`pet.reload\`。
+
+### 指令说明
+
+| 指令 | 别名 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| \`pet [模板] [...目标]\` | \`表情\`、\`petpet\` | 所有人 | 生成表情包；不带参数时按配置发送模板列表/预览图/随机表情；可用 \`-t "文本"\` 指定文字（多段用 \`\\|\` 分隔） |
+| \`pet.on <目标>\` | \`开启\` | 群管 / 管理员 | 在本群开启指定模板，或开关 \`all\` / \`at\` / \`image\` / \`command\` / \`command_head\` |
+| \`pet.off <目标>\` | \`关闭\`、\`禁用\` | 群管 / 管理员 | 在本群禁用指定模板，或开关 \`all\` / \`at\` / \`image\` / \`command\` / \`command_head\` |
+| \`pet.prob <概率>\` | \`概率\` | 群管 / 管理员 | 设置本群「戳一戳」随机触发表情的概率（支持 \`0~1\` 或 \`0%~100%\`） |
+| \`pet.cooldown <毫秒>\` | \`冷却\` | 群管 / 管理员 | 设置本群触发冷却时间（单位：毫秒） |
+| \`pet.reload\` | \`重载\` | 3 级权限 | 热重载本地与缓存目录中的模板与字体 |
+| \`pet.update [-f]\` | \`更新\` | 3 级权限 | 从远程仓库增量同步模板与字体；加 \`-f\` 强制按 MD5 校验并覆盖拉取 |
 `.trim()
 
 export const inject = {

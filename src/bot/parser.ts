@@ -12,7 +12,93 @@ export interface ParsedPetInput {
   useBotAsTarget: boolean
 }
 
-function extractImagesFromElements(elements: h[] | undefined): string[] {
+const SATORI_TAG_REGEX =
+  /<\/?(?:img|image|at|face|quote|video|audio|file|p|span|message|author|mface|poke|share|location|json|xml|record|forward|node)(?:\s[^>]*)?\/?>/gi
+
+export function stripSatoriTags(text: string): string {
+  return text.replace(SATORI_TAG_REGEX, ' ').replace(/\s+/g, ' ').trim()
+}
+
+export function sanitizeTemplateToken(token: string): string {
+  return stripSatoriTags(token).replace(/\s+/g, '')
+}
+
+function stripOuterQuotes(text: string): string {
+  const trimmed = text.trim()
+  if (trimmed.length < 2) return trimmed
+  const pairs: [string, string][] = [
+    ['"', '"'],
+    ["'", "'"],
+    ['“', '”'],
+    ['‘', '’'],
+  ]
+  for (const [open, close] of pairs) {
+    if (trimmed.startsWith(open) && trimmed.endsWith(close)) {
+      return trimmed.slice(open.length, trimmed.length - close.length).trim()
+    }
+  }
+  return trimmed
+}
+
+export function parseTextOption(rawText: string): { tokens: string[]; raw: string } {
+  const cleaned = stripOuterQuotes(stripSatoriTags(rawText))
+  if (!cleaned) return { tokens: [], raw: '' }
+  if (cleaned.includes('|')) {
+    const parts = cleaned.split('|').map((s) => stripOuterQuotes(s))
+    return {
+      tokens: parts,
+      raw: parts.filter(Boolean).join(' '),
+    }
+  }
+  return {
+    tokens: [cleaned],
+    raw: cleaned,
+  }
+}
+
+function isImageUrlFragment(token: string, knownUrls: string[]): boolean {
+  if (!token) return true
+  if (knownUrls.some((u) => u === token || (token.length >= 12 && u.includes(token)))) {
+    return true
+  }
+  if (/^https?:\/\/(?:multimedia\.nt\.qq\.com\.cn|gchat\.qpic\.cn|c2cpicdw\.qpic\.cn)/i.test(token)) {
+    return true
+  }
+  return false
+}
+
+function collectElements(elements: h[] | undefined, out: {
+  atTargets: { id: string; name?: string }[]
+  imageUrls: string[]
+  textParts: string[]
+}): void {
+  if (!elements?.length) return
+  for (const el of elements) {
+    if (el.type === 'quote') continue
+    if (el.type === 'at') {
+      const id = String(el.attrs?.id ?? '')
+      if (id) {
+        out.atTargets.push({ id, name: el.attrs?.name ? String(el.attrs.name) : undefined })
+      }
+      continue
+    }
+    if (el.type === 'img' || el.type === 'image') {
+      const src = el.attrs?.src || el.attrs?.url
+      if (typeof src === 'string' && src) out.imageUrls.push(src)
+      continue
+    }
+    if (el.type === 'text') {
+      const content = String(el.attrs?.content ?? '')
+      if (content) out.textParts.push(content)
+      continue
+    }
+    if (el.children?.length) {
+      collectElements(el.children, out)
+    }
+  }
+}
+
+export function extractImagesFromElements(elements: h[] | undefined): string[] {
   if (!elements?.length) return []
   const urls: string[] = []
   for (const el of elements) {
@@ -65,20 +151,13 @@ export function extractTargetsFromSession(
   const rawElements = session.elements ?? []
   const elements = stripLeadingBotMention(rawElements, session.selfId)
 
-  const atTargets: { id: string; name?: string }[] = []
-  const imageUrls: string[] = []
-
-  for (const el of elements) {
-    if (el.type === 'at') {
-      const id = String(el.attrs?.id ?? '')
-      if (id) {
-        atTargets.push({ id, name: el.attrs?.name ? String(el.attrs.name) : undefined })
-      }
-    } else if (el.type === 'img' || el.type === 'image') {
-      const src = el.attrs?.src || el.attrs?.url
-      if (typeof src === 'string' && src) imageUrls.push(src)
-    }
+  const collected = {
+    atTargets: [] as { id: string; name?: string }[],
+    imageUrls: [] as string[],
+    textParts: [] as string[],
   }
+  collectElements(elements, collected)
+  const { atTargets, imageUrls } = collected
 
   let quoteImageUrls = extractImagesFromElements(session.quote?.elements)
   if (quoteImageUrls.length === 0 && session.quote?.id && quotePoolLookup) {
@@ -88,9 +167,12 @@ export function extractTargetsFromSession(
   const quoteAuthorId = session.quote?.user?.id
   const quoteAuthorName = session.quote?.user?.nick || session.quote?.user?.name
 
+  const knownUrls = [...imageUrls, ...quoteImageUrls]
   const extraTokens: string[] = []
-  for (const tok of rawArgs) {
-    if (!tok) continue
+  for (const rawTok of rawArgs) {
+    if (!rawTok) continue
+    const tok = stripSatoriTags(rawTok)
+    if (!tok || isImageUrlFragment(tok, knownUrls)) continue
     if (tok === '自己' || tok === 'me') {
       if (session.userId) atTargets.push({ id: session.userId, name: session.author?.nick || session.author?.name })
     } else if (/^\d{5,12}$/.test(tok) && session.platform === 'onebot') {
@@ -115,6 +197,7 @@ export function parseSessionForPet(
   session: Session,
   options: {
     hasTemplate: (token: string) => boolean
+    matchTemplatePrefix?: (input: string) => { templateId: string; rest: string } | undefined
     commandHead?: string
     quotePoolLookup?: (msgId: string) => string[] | undefined
   },
@@ -122,26 +205,15 @@ export function parseSessionForPet(
   const rawElements = session.elements ?? []
   const elements = stripLeadingBotMention(rawElements, session.selfId)
 
-  const atTargets: { id: string; name?: string }[] = []
-  const imageUrls: string[] = []
-  const textParts: string[] = []
-
-  for (const el of elements) {
-    if (el.type === 'at') {
-      const id = String(el.attrs?.id ?? '')
-      if (id) {
-        atTargets.push({ id, name: el.attrs?.name ? String(el.attrs.name) : undefined })
-      }
-    } else if (el.type === 'img' || el.type === 'image') {
-      const src = el.attrs?.src || el.attrs?.url
-      if (typeof src === 'string' && src) imageUrls.push(src)
-    } else if (el.type === 'text') {
-      const content = String(el.attrs?.content ?? '')
-      if (content) textParts.push(content)
-    }
+  const collected = {
+    atTargets: [] as { id: string; name?: string }[],
+    imageUrls: [] as string[],
+    textParts: [] as string[],
   }
+  collectElements(elements, collected)
+  const { atTargets, imageUrls, textParts } = collected
 
-  let joinedText = textParts.join(' ').trim()
+  let joinedText = stripSatoriTags(textParts.join(' '))
   // Strip optional leading '/' for qq official bot style
   if (joinedText.startsWith('/')) {
     joinedText = joinedText.slice(1).trim()
@@ -166,6 +238,11 @@ export function parseSessionForPet(
   } else if (tokens.length > 1 && options.hasTemplate(tokens[tokens.length - 1])) {
     templateToken = tokens[tokens.length - 1]
     extraTokens = tokens.slice(0, -1)
+  } else if (options.matchTemplatePrefix) {
+    const prefixMatch = options.matchTemplatePrefix(tokens[0])
+    if (!prefixMatch) return null
+    templateToken = prefixMatch.templateId
+    extraTokens = prefixMatch.rest ? [prefixMatch.rest, ...tokens.slice(1)] : tokens.slice(1)
   } else {
     return null
   }

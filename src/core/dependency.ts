@@ -71,8 +71,27 @@ export function buildEvaluationOrder(template: PetpetTemplate): number[] {
     addDep(-1, v)
   }
 
+  const isReachable = (from: number, target: number): boolean => {
+    const visited = new Set<number>()
+    const stack = [from]
+    while (stack.length > 0) {
+      const curr = stack.pop()!
+      if (curr === target) return true
+      if (visited.has(curr)) continue
+      visited.add(curr)
+      for (const next of edges.get(curr) ?? []) stack.push(next)
+    }
+    return false
+  }
+
   template.elements.forEach((el, idx) => {
     for (const expr of collectExprsFromElement(el)) {
+      if (typeof expr === 'string' && /\b\d+(?:\.\d+)?v[wh]\b/i.test(expr) && !isReachable(idx, -1)) {
+        if (!edges.get(-1)!.has(idx)) {
+          edges.get(-1)!.add(idx)
+          inDegree.set(idx, (inDegree.get(idx) ?? 0) + 1)
+        }
+      }
       for (const v of extractLengthDependencies(expr)) {
         addDep(idx, v)
       }

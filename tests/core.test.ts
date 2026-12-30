@@ -4,12 +4,18 @@ import path from 'node:path'
 import test from 'node:test'
 import { createCanvas } from '@napi-rs/canvas'
 import { isOpenIdLike, sanitizeDisplayName } from '../src/bot/avatar-resolver'
-import { extractTargetsFromSession, stripLeadingBotMention } from '../src/bot/parser'
+import {
+  extractTargetsFromSession,
+  parseSessionForPet,
+  parseTextOption,
+  sanitizeTemplateToken,
+  stripLeadingBotMention,
+} from '../src/bot/parser'
 import { applyFilterPipeline } from '../src/core/filters'
 import { evaluateLength } from '../src/core/length'
 import { convertOldTemplate, loadTemplateFromDir } from '../src/core/old-converter'
 import { renderTemplate } from '../src/core/renderer'
-import { expandTextTemplate } from '../src/core/text'
+import { expandTextTemplate, layoutTextElement, normalizeTextAlign, normalizeTextBaseline } from '../src/core/text'
 import { FontManager } from '../src/service/font-manager'
 import { renderTemplatePreviewGrid } from '../src/service/preview'
 
@@ -198,4 +204,160 @@ test('renderTemplatePreviewGrid generates valid PNG buffer', async () => {
   } finally {
     fs.rmSync(tmpCache, { recursive: true, force: true })
   }
+})
+
+test('QQ img tag sanitization, nested elements extraction, and -t text option parsing', () => {
+  const qqImgUrl =
+    'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=EhT9jhiCupBS9u-OpGE03kZiCQylcxiz3glg&spec=0'
+  assert.equal(sanitizeTemplateToken(`誓死效忠<img width="281" height="281" src="${qqImgUrl}"/>`), '誓死效忠')
+
+  const nestedSession = {
+    platform: 'qq',
+    selfId: 'BOT_ID',
+    userId: 'USER_1',
+    author: { nick: 'Alice' },
+    elements: [
+      {
+        type: 'p',
+        attrs: {},
+        children: [
+          { type: 'img', attrs: { src: qqImgUrl }, children: [] },
+          { type: 'text', attrs: { content: '誓死效忠' }, children: [] },
+        ],
+      },
+    ],
+  } as never
+
+  const targets = extractTargetsFromSession(nestedSession, [`<img src="${qqImgUrl}"/>`, qqImgUrl, '自定义'])
+  assert.deepEqual(targets.imageUrls, [qqImgUrl])
+  assert.deepEqual(targets.extraTokens, ['自定义'])
+  assert.equal(targets.rawExtraText, '自定义')
+
+  const parsed = parseSessionForPet(nestedSession, {
+    hasTemplate: (t) => t === '誓死效忠',
+  })
+  assert.ok(parsed)
+  assert.equal(parsed.templateToken, '誓死效忠')
+  assert.deepEqual(parsed.imageUrls, [qqImgUrl])
+
+  assert.deepEqual(parseTextOption('"宝宝"'), {
+    tokens: ['宝宝'],
+    raw: '宝宝',
+  })
+  assert.deepEqual(parseTextOption('“好消息! 好消息!”'), {
+    tokens: ['好消息! 好消息!'],
+    raw: '好消息! 好消息!',
+  })
+  assert.deepEqual(parseTextOption('"张三|不知道|算了"'), {
+    tokens: ['张三', '不知道', '算了'],
+    raw: '张三 不知道 算了',
+  })
+  assert.deepEqual(parseTextOption(`自定义文本<img width="281" height="281" src="${qqImgUrl}"/>`), {
+    tokens: ['自定义文本'],
+    raw: '自定义文本',
+  })
+
+  const prefixParsed = parseSessionForPet(
+    {
+      platform: 'qq',
+      selfId: 'BOT_ID',
+      userId: 'USER_1',
+      elements: [{ type: 'text', attrs: { content: '誓死效忠张三' }, children: [] }],
+    } as never,
+    {
+      hasTemplate: (t) => t === '誓死效忠',
+      matchTemplatePrefix: (input) =>
+        input.startsWith('誓死效忠') ? { templateId: 'pledge', rest: input.slice('誓死效忠'.length).trim() } : undefined,
+    },
+  )
+  assert.ok(prefixParsed)
+  assert.equal(prefixParsed.templateToken, 'pledge')
+  assert.deepEqual(prefixParsed.extraTokens, ['张三'])
+})
+
+test('Text layout zoom scaling, baseline/align aliases, and text element height vars', async () => {
+  assert.equal(normalizeTextBaseline('center'), 'middle')
+  assert.equal(normalizeTextBaseline(undefined), 'top')
+  assert.equal(normalizeTextAlign('middle'), 'center')
+
+  const c = createCanvas(1, 1)
+  const ctx = c.getContext('2d')
+  const zoomed = layoutTextElement(ctx, {
+    text: '誓死效忠宝宝',
+    maxWidth: 666,
+    fontFamily: 'MiSans',
+    fontFallbackChain: 'sans-serif',
+    size: 32,
+    minSize: 32,
+    maxSize: 96,
+    wrap: 'zoom',
+    style: 'plain',
+  })
+  assert.ok(zoomed.fontSize > 32 && zoomed.fontSize <= 96, `Expected zoomed fontSize > 32, got ${zoomed.fontSize}`)
+
+  const png = await makeTestPng('#3366ff', 200, 200)
+  const res = await renderTemplate(
+    {
+      id: 'ask_like',
+      basePath: process.cwd(),
+      type: 'image',
+      metadata: {},
+      elements: [
+        { type: 'image', key: 'to', coords: [0, 'head_height + 16px', '100cw', '100ch'] },
+        { type: 'text', id: 'head', text: '让${to}告诉你吧', coords: [8, 8], size: 40, color: '#191919' },
+        {
+          type: 'text',
+          id: 'foot',
+          text: '啊这，ta说不知道',
+          wrap: 'break',
+          coords: [8, 'head_height + to_height + 24px', 'to_width - 16px'],
+          size: 40,
+          color: '#191919',
+        },
+      ],
+      canvas: {
+        width: 'to_width',
+        height: 'head_height + to_height + foot_height + 32px',
+        color: '#ffffff',
+      },
+      delay: 65,
+    },
+    {
+      images: { to: png },
+      texts: { to: '测试' },
+    },
+  )
+  // PNG IHDR width/height are at bytes 16..24
+  const outW = res.buffer.readUInt32BE(16)
+  const outH = res.buffer.readUInt32BE(20)
+  assert.equal(outW, 200)
+  assert.ok(outH >= 320, `Expected canvas height >= 320 with head_height + foot_height, got ${outH}`)
+
+  // Negative end (-1) should keep element visible through the last frame
+  const negEndRes = await renderTemplate(
+    {
+      id: 'neg_end_gif',
+      basePath: process.cwd(),
+      type: 'gif',
+      metadata: {},
+      elements: [
+        {
+          type: 'text',
+          text: 'VISIBLE',
+          coords: [10, 10],
+          size: 24,
+          color: '#ff0000',
+          angle: 15,
+          origin: 'center center',
+          start: 0,
+          end: -1,
+        },
+      ],
+      canvas: { width: 120, height: 60, color: '#ffffff', length: 2 },
+      delay: 65,
+    },
+    { images: {}, texts: {} },
+  )
+  assert.ok(negEndRes.buffer.subarray(0, 6).toString('ascii').startsWith('GIF8'))
+  assert.ok(negEndRes.buffer.length > 200)
 })

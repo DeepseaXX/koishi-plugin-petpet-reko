@@ -215,6 +215,34 @@ export class PetpetService extends Service {
     return id ? this.templates.get(id) : undefined
   }
 
+  matchTemplatePrefix(
+    input: string,
+    minKeyLength = 1,
+  ): { template: PetpetTemplate; matchedKey: string; rest: string } | undefined {
+    const trimmed = input.trim()
+    if (!trimmed) return undefined
+    const low = trimmed.toLowerCase()
+
+    let bestKey = ''
+    let bestId = ''
+    for (const [key, id] of this.aliasIndex.entries()) {
+      if (key.length < minKeyLength || key.length <= bestKey.length) continue
+      if (low.startsWith(key)) {
+        bestKey = key
+        bestId = id
+      }
+    }
+
+    if (!bestId) return undefined
+    const template = this.templates.get(bestId)
+    if (!template) return undefined
+    return {
+      template,
+      matchedKey: bestKey,
+      rest: trimmed.slice(bestKey.length).trim(),
+    }
+  }
+
   listTemplates(): PetpetTemplate[] {
     return [...this.templates.values()]
   }
