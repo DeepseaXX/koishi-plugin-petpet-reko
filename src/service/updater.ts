@@ -107,13 +107,15 @@ export class TemplateUpdater {
       if (!trimmed) continue
       const indexUrl = joinUrl(trimmed, 'petpet-index.json')
       try {
-        const res = await this.ctx.http.get<UpdateIndex>(indexUrl, { timeout: 15000 })
+        const raw = await this.ctx.http.get<UpdateIndex | string>(indexUrl, { timeout: 15000 })
+        const res = typeof raw === 'string' ? (JSON.parse(raw) as UpdateIndex) : raw
         if (res && typeof res === 'object' && res.templates) {
           index = res
           activeBase = trimmed.endsWith('/') ? trimmed : `${trimmed}/`
           summary.sourceUrl = activeBase
           break
         }
+        summary.errors.push(`Invalid index format (${indexUrl}): missing templates field`)
       } catch (err) {
         summary.errors.push(`Index fetch failed (${indexUrl}): ${(err as Error).message}`)
       }
