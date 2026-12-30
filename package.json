@@ -1,6 +1,6 @@
 {
   "name": "@deepseaxx/koishi-plugin-petpet-reko",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Zero-browser-dependency Koishi plugin refactored from Dituon/petpet for generating meme avatars and GIFs, compatible with adapter-qq and adapter-onebot.",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
