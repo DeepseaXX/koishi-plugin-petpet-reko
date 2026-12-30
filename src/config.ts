@@ -31,6 +31,7 @@ export interface PetpetConfig {
   dataDir: string
   extraTemplateDirs: string[]
   autoUpdate: boolean
+  updateIntervalMinutes: number
   updateMode: UpdateMode
   repositoryUrls: string[]
   downloadConcurrency: number
@@ -78,6 +79,11 @@ export const Config: Schema<PetpetConfig> = Schema.intersect([
     autoUpdate: Schema.boolean()
       .default(true)
       .description('网络通畅时在插件启动后自动从远程仓库检查并增量下载模板与字体，无需手动干预；如完全使用离线本地模板可关闭此项。'),
+    updateIntervalMinutes: Schema.number()
+      .min(0)
+      .step(10)
+      .default(360)
+      .description('定时检查并拉取远程新模板的间隔（单位：分钟，0 表示仅启动时与手动 pet.update 时拉取）。'),
     updateMode: Schema.union([
       Schema.const('full_check' as const).description('full_check（下载新增模板并检查已有更新）'),
       Schema.const('full_update' as const).description('full_update（自动覆盖更新所有有变动的模板）'),

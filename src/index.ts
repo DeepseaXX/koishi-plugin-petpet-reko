@@ -37,6 +37,7 @@ export function apply(ctx: Context, config: PetpetConfig): void {
     extraTemplateDirs: config.extraTemplateDirs,
     repositoryUrls: config.repositoryUrls,
     autoUpdate: config.autoUpdate,
+    updateIntervalMinutes: config.updateIntervalMinutes,
     updateMode: config.updateMode,
     downloadConcurrency: config.downloadConcurrency,
     disabledTemplates: config.disabledTemplates,

@@ -19,6 +19,7 @@ export interface PetpetServiceOptions {
   extraTemplateDirs: string[]
   repositoryUrls: string[]
   autoUpdate: boolean
+  updateIntervalMinutes?: number
   updateMode: UpdateMode
   downloadConcurrency: number
   disabledTemplates: string[]
@@ -33,6 +34,7 @@ export class PetpetService extends Service {
   private aliasIndex = new Map<string, string>() // lowercase key/alias -> template id
   private fontManager = new FontManager()
   private updater: TemplateUpdater
+  private updatingPromise: Promise<UpdateSummary> | null = null
 
   constructor(
     ctx: Context,
@@ -63,7 +65,7 @@ export class PetpetService extends Service {
     this.reload()
 
     if (this.options.autoUpdate) {
-      this.ctx.setTimeout(() => {
+      const runAutoUpdate = () => {
         this.updateFromRemote()
           .then((summary) => {
             if (this.templates.size === 0 && summary.errors.length > 0) {
@@ -82,7 +84,14 @@ export class PetpetService extends Service {
               )
             }
           })
-      }, 1000)
+      }
+
+      this.ctx.setTimeout(runAutoUpdate, 1000)
+
+      const intervalMin = this.options.updateIntervalMinutes ?? 0
+      if (intervalMin > 0) {
+        this.ctx.setInterval(runAutoUpdate, intervalMin * 60 * 1000)
+      }
     }
   }
 
@@ -163,16 +172,26 @@ export class PetpetService extends Service {
   }
 
   async updateFromRemote(force = false): Promise<UpdateSummary> {
-    const summary = await this.updater.update({
-      repositoryUrls: this.options.repositoryUrls,
-      templatesDir: this.templatesDir,
-      fontsDir: this.fontsDir,
-      updateMode: force ? 'full_update' : this.options.updateMode,
-      excludeTemplates: new Set(this.options.disabledTemplates),
-      concurrency: this.options.downloadConcurrency,
-    })
-    this.reload()
-    return summary
+    if (this.updatingPromise) {
+      return this.updatingPromise
+    }
+    this.updatingPromise = (async () => {
+      try {
+        const summary = await this.updater.update({
+          repositoryUrls: this.options.repositoryUrls,
+          templatesDir: this.templatesDir,
+          fontsDir: this.fontsDir,
+          updateMode: force ? 'full_update' : this.options.updateMode,
+          excludeTemplates: new Set(this.options.disabledTemplates),
+          concurrency: this.options.downloadConcurrency,
+        })
+        this.reload()
+        return summary
+      } finally {
+        this.updatingPromise = null
+      }
+    })()
+    return this.updatingPromise
   }
 
   getTemplate(nameOrAlias: string): PetpetTemplate | undefined {
