@@ -7,6 +7,15 @@ import { PetpetService } from './service/service'
 
 export const name = 'petpet-reko'
 
+export const usage = `
+基于 \`@napi-rs/canvas\` 原生渲染的零浏览器依赖摸摸头 / 表情包生成插件（重构自 Dituon/petpet）。
+
+- **GitHub 仓库**：[DeepseaXX/koishi-plugin-petpet-reko](https://github.com/DeepseaXX/koishi-plugin-petpet-reko)
+- **npm 包地址**：[@deepseaxx/koishi-plugin-petpet-reko](https://www.npmjs.com/package/@deepseaxx/koishi-plugin-petpet-reko)
+
+> 首次启动默认会从远程仓库自动增量拉取模板与字体至 \`data/petpet-reko/\`；若服务器无法直连 GitHub，可配合 \`proxy-agent\`、填写镜像源或配置 \`extraTemplateDirs\` 挂载本地模板目录后执行 \`pet.reload\`。
+`.trim()
+
 export const inject = {
   optional: ['database'],
 }

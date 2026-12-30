@@ -33,7 +33,7 @@
   "bugs": {
     "url": "https://github.com/DeepseaXX/koishi-plugin-petpet-reko/issues"
   },
-  "homepage": "https://github.com/DeepseaXX/koishi-plugin-petpet-reko#readme",
+  "homepage": "https://github.com/DeepseaXX/koishi-plugin-petpet-reko",
   "engines": {
     "node": ">=18.12.0"
   },

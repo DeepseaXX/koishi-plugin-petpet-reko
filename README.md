@@ -1,5 +1,12 @@
 # `@deepseaxx/koishi-plugin-petpet-reko`
 
+[![GitHub](https://img.shields.io/badge/GitHub-DeepseaXX%2Fkoishi--plugin--petpet--reko-181717?logo=github)](https://github.com/DeepseaXX/koishi-plugin-petpet-reko)
+[![npm](https://img.shields.io/npm/v/@deepseaxx/koishi-plugin-petpet-reko?logo=npm&color=CB3837)](https://www.npmjs.com/package/@deepseaxx/koishi-plugin-petpet-reko)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](./LICENSE)
+
+- **GitHub 仓库**：<https://github.com/DeepseaXX/koishi-plugin-petpet-reko>
+- **npm 包地址**：<https://www.npmjs.com/package/@deepseaxx/koishi-plugin-petpet-reko>
+
 基于 `@napi-rs/canvas` + `gifenc` + `gifuct-js` 原生渲染的 **零浏览器依赖** Koishi 摸摸头 / 表情包生成插件。
 
 本项目重构自 [Dituon/petpet](https://github.com/Dituon/petpet)，完整保留原版指令体系与操作手感，同时按照 Koishi v4 规范提供服务注册、可视化配置、`database` 持久化与多适配器支持，并针对 **QQ 官方机器人 (`@koishijs/plugin-adapter-qq`)** 与 **OneBot (`koishi-plugin-adapter-onebot`)** 进行了深度兼容适配。
