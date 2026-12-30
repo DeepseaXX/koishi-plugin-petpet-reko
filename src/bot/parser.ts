@@ -47,6 +47,70 @@ export function stripLeadingBotMention(elements: h[], selfId?: string): h[] {
   return out
 }
 
+export interface SessionTargets {
+  atTargets: { id: string; name?: string }[]
+  imageUrls: string[]
+  quoteImageUrls: string[]
+  quoteAuthorId?: string
+  quoteAuthorName?: string
+  extraTokens: string[]
+  rawExtraText: string
+}
+
+export function extractTargetsFromSession(
+  session: Session,
+  rawArgs: string[],
+  quotePoolLookup?: (msgId: string) => string[] | undefined,
+): SessionTargets {
+  const rawElements = session.elements ?? []
+  const elements = stripLeadingBotMention(rawElements, session.selfId)
+
+  const atTargets: { id: string; name?: string }[] = []
+  const imageUrls: string[] = []
+
+  for (const el of elements) {
+    if (el.type === 'at') {
+      const id = String(el.attrs?.id ?? '')
+      if (id) {
+        atTargets.push({ id, name: el.attrs?.name ? String(el.attrs.name) : undefined })
+      }
+    } else if (el.type === 'img' || el.type === 'image') {
+      const src = el.attrs?.src || el.attrs?.url
+      if (typeof src === 'string' && src) imageUrls.push(src)
+    }
+  }
+
+  let quoteImageUrls = extractImagesFromElements(session.quote?.elements)
+  if (quoteImageUrls.length === 0 && session.quote?.id && quotePoolLookup) {
+    quoteImageUrls = quotePoolLookup(session.quote.id) ?? []
+  }
+
+  const quoteAuthorId = session.quote?.user?.id
+  const quoteAuthorName = session.quote?.user?.nick || session.quote?.user?.name
+
+  const extraTokens: string[] = []
+  for (const tok of rawArgs) {
+    if (!tok) continue
+    if (tok === '自己' || tok === 'me') {
+      if (session.userId) atTargets.push({ id: session.userId, name: session.author?.nick || session.author?.name })
+    } else if (/^\d{5,12}$/.test(tok) && session.platform === 'onebot') {
+      atTargets.push({ id: tok })
+    } else {
+      extraTokens.push(tok)
+    }
+  }
+
+  return {
+    atTargets,
+    imageUrls,
+    quoteImageUrls,
+    quoteAuthorId,
+    quoteAuthorName,
+    extraTokens,
+    rawExtraText: extraTokens.join(' '),
+  }
+}
+
 export function parseSessionForPet(
   session: Session,
   options: {

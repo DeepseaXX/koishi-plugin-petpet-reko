@@ -51,15 +51,27 @@ function md5File(filePath: string): string {
 
 function joinUrl(base: string, ...parts: string[]): string {
   let curr = base.endsWith('/') ? base : `${base}/`
-  for (const part of parts) {
-    const clean = part.replace(/^\.\//, '').replace(/^\/+/, '')
-    if (!clean) continue
-    curr = new URL(clean, curr).toString()
-    if (!curr.endsWith('/') && parts[parts.length - 1] !== part) {
+  const segments = parts
+    .flatMap((p) => p.split('/'))
+    .map((s) => s.trim())
+    .filter((s) => s && s !== '.')
+  for (let i = 0; i < segments.length; i++) {
+    const seg = encodeURIComponent(segments[i])
+    curr = new URL(seg, curr).toString()
+    if (!curr.endsWith('/') && i < segments.length - 1) {
       curr += '/'
     }
   }
   return curr
+}
+
+function resolveSafePath(rootDir: string, relPath: string): string {
+  const root = path.resolve(rootDir)
+  const target = path.resolve(root, relPath)
+  if (target !== root && !target.startsWith(root + path.sep)) {
+    throw new Error(`Unsafe path traversal detected: ${relPath}`)
+  }
+  return target
 }
 
 async function runPool<T>(items: T[], concurrency: number, worker: (item: T) => Promise<void>): Promise<void> {
@@ -133,7 +145,7 @@ export class TemplateUpdater {
 
       let hasDiff = false
       for (const [fileName, expectedMd5] of resources) {
-        const targetFile = path.join(tplDir, fileName)
+        const targetFile = resolveSafePath(tplDir, fileName)
         if (!fs.existsSync(targetFile)) {
           hasDiff = true
         } else if (opts.updateMode !== 'new_only_update') {
@@ -158,11 +170,11 @@ export class TemplateUpdater {
       tasks.push(async () => {
         fs.mkdirSync(tplDir, { recursive: true })
         for (const [fileName, expectedMd5] of resources) {
-          const targetFile = path.join(tplDir, fileName)
+          const targetFile = resolveSafePath(tplDir, fileName)
           if (fs.existsSync(targetFile) && md5File(targetFile) === expectedMd5.toLowerCase()) {
             continue
           }
-          const url = joinUrl(activeBase, `${templatesRelBase}/${id}/${fileName}`)
+          const url = joinUrl(activeBase, templatesRelBase, id, fileName)
           try {
             const arrBuf = await this.ctx.http.get<ArrayBuffer>(url, {
               responseType: 'arraybuffer',
@@ -185,7 +197,7 @@ export class TemplateUpdater {
     if (index.fonts) {
       const fontTasks: (() => Promise<void>)[] = []
       for (const [fontFile, fontMeta] of Object.entries(index.fonts)) {
-        const targetFont = path.join(opts.fontsDir, fontFile)
+        const targetFont = resolveSafePath(opts.fontsDir, fontFile)
         const need =
           neededFonts.size === 0 ||
           neededFonts.has(fontFile) ||
@@ -195,7 +207,7 @@ export class TemplateUpdater {
           continue
         }
         fontTasks.push(async () => {
-          const url = joinUrl(activeBase, `${fontsRelBase}/${fontFile}`)
+          const url = joinUrl(activeBase, fontsRelBase, fontFile)
           try {
             const arrBuf = await this.ctx.http.get<ArrayBuffer>(url, {
               responseType: 'arraybuffer',

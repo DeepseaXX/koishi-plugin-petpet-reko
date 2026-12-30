@@ -2,7 +2,7 @@ import { h, type Context, type Session } from 'koishi'
 import type { PetpetConfig } from '../config'
 import type { PetpetService } from '../service/service'
 import { AvatarResolver, LruImagePool } from './avatar-resolver'
-import { parseSessionForPet } from './parser'
+import { extractTargetsFromSession, parseSessionForPet } from './parser'
 import { isChannelAdmin, PermissionStore } from './permission-store'
 
 export function registerPetpetHandlers(
@@ -94,6 +94,10 @@ export function registerPetpetHandlers(
         const buf = await resolver.downloadImage(u).catch(() => undefined)
         if (buf) targetBuffers.push(buf)
       }
+    }
+
+    if (targetBuffers.length > 0 && opts.atTargets.length === 0 && opts.quoteImageUrls.length > 0 && opts.quoteAuthorId) {
+      texts.to = await resolver.resolveUserName(session, opts.quoteAuthorId, opts.quoteAuthorName)
     }
 
     if (targetBuffers.length === 0 && opts.atTargets.length > 0 && chCfg.atEnabled) {
@@ -230,35 +234,12 @@ export function registerPetpetHandlers(
         return
       }
 
-      const parsed = parseSessionForPet(session, {
-        hasTemplate: (t) => Boolean(service.getTemplate(t)),
-        quotePoolLookup: (id) => imagePool.get(id),
-      })
-
-      if (parsed && service.getTemplate(template)) {
-        await executeRenderAndSend(session, template, {
-          atTargets: parsed.atTargets,
-          imageUrls: parsed.imageUrls,
-          quoteImageUrls: parsed.quoteImageUrls,
-          quoteAuthorId: parsed.quoteAuthorId,
-          quoteAuthorName: parsed.quoteAuthorName,
-          extraTokens: args.filter((a) => a !== template),
-          rawExtraText: args.filter((a) => a !== template).join(' '),
-        })
-        return
-      }
-
       if (!service.getTemplate(template)) {
         return session.text('commands.pet.messages.not-found', [template])
       }
 
-      await executeRenderAndSend(session, template, {
-        atTargets: [],
-        imageUrls: [],
-        quoteImageUrls: [],
-        extraTokens: args,
-        rawExtraText: args.join(' '),
-      })
+      const targets = extractTargetsFromSession(session, args, (id) => imagePool.get(id))
+      await executeRenderAndSend(session, template, targets)
     })
 
   // Subcommands: on / off
@@ -360,7 +341,7 @@ export function registerPetpetHandlers(
       const chCfg = await perms.getChannelConfig(session)
       if (!chCfg.commandEnabled) return next()
 
-      const head = chCfg.commandHeadEnabled || config.keyCommandHead ? config.keyCommandHead : ''
+      const head = chCfg.commandHeadEnabled ? config.keyCommandHead : ''
       const parsed = parseSessionForPet(session, {
         hasTemplate: (t) => Boolean(service.getTemplate(t)),
         commandHead: head || undefined,

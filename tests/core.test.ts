@@ -4,12 +4,14 @@ import path from 'node:path'
 import test from 'node:test'
 import { createCanvas } from '@napi-rs/canvas'
 import { isOpenIdLike, sanitizeDisplayName } from '../src/bot/avatar-resolver'
-import { stripLeadingBotMention } from '../src/bot/parser'
+import { extractTargetsFromSession, stripLeadingBotMention } from '../src/bot/parser'
+import { applyFilterPipeline } from '../src/core/filters'
 import { evaluateLength } from '../src/core/length'
 import { convertOldTemplate, loadTemplateFromDir } from '../src/core/old-converter'
 import { renderTemplate } from '../src/core/renderer'
 import { expandTextTemplate } from '../src/core/text'
 import { FontManager } from '../src/service/font-manager'
+import { renderTemplatePreviewGrid } from '../src/service/preview'
 
 async function makeTestPng(color: string, w = 128, h = 128): Promise<Buffer> {
   const c = createCanvas(w, h)
@@ -120,5 +122,80 @@ test('Render real custom and complex templates if local templates repo exists', 
     } else {
       assert.ok(res.buffer.subarray(0, 6).toString('ascii').startsWith('GIF8'), `${c.id} invalid GIF header`)
     }
+  }
+})
+
+test('extractTargetsFromSession preserves @mentions, images, quotes and duplicate-named args', () => {
+  const session = {
+    platform: 'onebot',
+    selfId: 'BOT_ID',
+    userId: '10001',
+    author: { nick: '发起人' },
+    elements: [
+      { type: 'text', attrs: { content: 'pet 摸 ' }, children: [] },
+      { type: 'at', attrs: { id: '20002', name: '张三' }, children: [] },
+      { type: 'img', attrs: { src: 'https://example.com/a.png' }, children: [] },
+    ],
+    quote: {
+      id: 'MSG_1',
+      user: { id: '30003', nick: '被引用者' },
+      elements: [{ type: 'img', attrs: { url: 'https://example.com/q.png' }, children: [] }],
+    },
+  } as never
+
+  const res = extractTargetsFromSession(session, ['摸', '123456'])
+  assert.equal(res.atTargets.length, 2)
+  assert.equal(res.atTargets[0].id, '20002')
+  assert.equal(res.atTargets[1].id, '123456')
+  assert.deepEqual(res.imageUrls, ['https://example.com/a.png'])
+  assert.deepEqual(res.quoteImageUrls, ['https://example.com/q.png'])
+  assert.equal(res.quoteAuthorId, '30003')
+  assert.deepEqual(res.extraTokens, ['摸'])
+})
+
+test('Filter pipeline covers swirl, bulge, swim, oil, halftone, pixelate, invert, gray', () => {
+  const w = 48
+  const h = 48
+  const data = new Uint8ClampedArray(w * h * 4)
+  for (let i = 0; i < w * h; i++) {
+    data[i * 4] = (i * 7) % 256
+    data[i * 4 + 1] = (i * 13) % 256
+    data[i * 4 + 2] = (i * 19) % 256
+    data[i * 4 + 3] = 255
+  }
+  const out = applyFilterPipeline(
+    data,
+    w,
+    h,
+    [
+      { type: 'swirl', degree: 45 },
+      { type: 'bulge', radius: 20 },
+      { type: 'swim', amplitude: 4 },
+      { type: 'oil', radius: 2 },
+      { type: 'halftone', size: 4 },
+      { type: 'pixelate', size: 4 },
+      { type: 'invert' },
+      { type: 'gray' },
+    ],
+    { frameIndex: 0, totalFrames: 1, getImage: () => null },
+  )
+  assert.equal(out.length, data.length)
+  assert.notDeepEqual(out, data)
+})
+
+test('renderTemplatePreviewGrid generates valid PNG buffer', async () => {
+  const tmpCache = path.join(process.cwd(), '.tmp-test-cache')
+  fs.rmSync(tmpCache, { recursive: true, force: true })
+  try {
+    const tpl = convertOldTemplate(
+      'preview_demo',
+      { type: 'IMG', alias: ['演示'], avatar: [{ type: 'TO', pos: [0, 0, 64, 64] }] },
+      process.cwd(),
+    )
+    const buf = await renderTemplatePreviewGrid([tpl], tmpCache)
+    assert.equal(buf.subarray(0, 4).toString('hex'), '89504e47')
+    assert.ok(buf.length > 500)
+  } finally {
+    fs.rmSync(tmpCache, { recursive: true, force: true })
   }
 })

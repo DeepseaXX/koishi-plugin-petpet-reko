@@ -630,11 +630,11 @@ export async function renderTemplate(
 
         const tCoords: TextCoords = isPerFrameTextCoords(el.coords)
           ? el.coords[effectiveIdx % el.coords.length]
-          : (el.coords as TextCoords)
+          : ((el.coords as TextCoords) ?? [0, 0])
 
         const baseLenCtx: LengthContext = { vw: canvasW, vh: canvasH, cw: canvasW, ch: canvasH, vars }
-        const x = evaluateLength(tCoords[0], { ...baseLenCtx, basePercent: canvasW }, 0)
-        const y = evaluateLength(tCoords[1], { ...baseLenCtx, basePercent: canvasH }, 0)
+        const x = evaluateLength(tCoords[0] ?? 0, { ...baseLenCtx, basePercent: canvasW }, 0)
+        const y = evaluateLength(tCoords[1] ?? 0, { ...baseLenCtx, basePercent: canvasH }, 0)
         const maxWidth = tCoords.length >= 3 ? evaluateLength(tCoords[2], { ...baseLenCtx, basePercent: canvasW }, 0) : undefined
 
         const fontFamily = pickFrameValue(el.fontName ?? el.font_name ?? el.font, effectiveIdx, input.defaultFontFamily ?? 'MiSans')
