@@ -162,12 +162,12 @@ export class PetpetService extends Service {
     return { templateCount: this.templates.size, fontCount }
   }
 
-  async updateFromRemote(): Promise<UpdateSummary> {
+  async updateFromRemote(force = false): Promise<UpdateSummary> {
     const summary = await this.updater.update({
       repositoryUrls: this.options.repositoryUrls,
       templatesDir: this.templatesDir,
       fontsDir: this.fontsDir,
-      updateMode: this.options.updateMode,
+      updateMode: force ? 'full_update' : this.options.updateMode,
       excludeTemplates: new Set(this.options.disabledTemplates),
       concurrency: this.options.downloadConcurrency,
     })

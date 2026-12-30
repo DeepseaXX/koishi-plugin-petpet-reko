@@ -324,15 +324,24 @@ export function registerPetpetHandlers(
 
   cmd.subcommand('.update', { authority: 3 })
     .alias('更新')
-    .action(async ({ session }) => {
+    .option('force', '-f 强制按 MD5 校验并覆盖重新拉取')
+    .action(async ({ session, options }) => {
       await session?.send(session.text('commands.pet.messages.updating'))
-      const summary = await service.updateFromRemote()
-      return session?.text('commands.pet.messages.updated', [
-        summary.downloadedTemplates.length,
-        summary.updatedTemplates.length,
-        summary.downloadedFonts.length,
-        summary.errors.length,
-      ])
+      try {
+        const summary = await service.updateFromRemote(Boolean(options?.force))
+        const msg = session?.text('commands.pet.messages.updated', [
+          summary.downloadedTemplates.length,
+          summary.updatedTemplates.length,
+          summary.downloadedFonts.length,
+          summary.errors.length,
+        ])
+        if (summary.errors.length > 0 && msg) {
+          return `${msg}\n首条错误：${summary.errors[0]}`
+        }
+        return msg
+      } catch (err) {
+        return session?.text('commands.pet.messages.update-failed', [(err as Error).message])
+      }
     })
 
   // Prefixless keyword middleware
