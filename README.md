@@ -9,8 +9,8 @@
 - **零外部浏览器依赖**：无需启动 Puppeteer / Chromium，直接通过 `@napi-rs/canvas` (Rust Skia) 与纯 JS GIF 编解码器完成图像合成、五点透视变形、文字排版与 16 种像素滤镜。
 - **100% 兼容新旧模板**：同时支持新版 `template.json` 与旧版 `data.json`，支持动态长度表达式（`vw`/`vh`/`cw`/`ch`/`min`/`max`/`<id>_width`）、嵌套默认值文本（如 `${0:-${to:-ta}}`）、动态 GIF 套娃合成与 GIF 尺寸上限等比缩放。
 - **双源模板加载**：
-  - 支持从远程仓库（默认优先 `DeepseaXX/petpet-templates`，其次 `Dituon/petpet-templates`）按 MD5 增量同步模板与字体；
-  - 支持配置 `extraTemplateDirs` 挂载本地自定义模板目录（同名模板优先级高于远程缓存），随时 `pet.reload` 热重载。
+  - **网络通畅时自动拉取**：默认开启 `autoUpdate`，首次启动会自动从远程仓库（默认优先 `DeepseaXX/petpet-templates`，其次 `Dituon/petpet-templates`）按 MD5 增量下载模板与字体至 `data/petpet-reko/`，无需手动操作；
+  - **网络不通时手动导入**：若服务器无法直连 GitHub，可配合 Koishi 的 `proxy-agent` 插件、在 `repositoryUrls` 填入可访问的镜像地址，或手动下载模板仓库压缩包（ZIP）解压后将 `templates/` 与 `fonts/` 放入 `data/petpet-reko/`（也可直接把解压出的仓库根目录或 `templates` 目录路径填进 `extraTemplateDirs`），随后执行 `pet.reload` 即可生效。
 - **双适配器深度适配**：
   - `adapter-qq`：自动剥离首部唤醒 `@机器人` 与可选 `/` 前缀；OpenID 直拼 `q.qlogo.cn/qqapp/{appId}/{openId}/640` 头像；当 32 位 OpenID 无法获取昵称时自动置空以触发模板默认值（如“誓死效忠ta”），避免乱码入图；合并转发不支持时自动降级为瀑布流预览图或分段文本。
   - `adapter-onebot`：支持 QQ 头像多尺寸拉取、群头像、LRU 历史消息图片缓存池回查引用图片、数字 QQ 号直传及合并转发列表。

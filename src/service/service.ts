@@ -64,9 +64,24 @@ export class PetpetService extends Service {
 
     if (this.options.autoUpdate) {
       this.ctx.setTimeout(() => {
-        this.updateFromRemote().catch((err) => {
-          this.ctx.logger('petpet-reko').warn('Auto-update failed: %s', (err as Error).message)
-        })
+        this.updateFromRemote()
+          .then((summary) => {
+            if (this.templates.size === 0 && summary.errors.length > 0) {
+              this.ctx.logger('petpet-reko').warn(
+                '当前未加载到任何模板且远程同步失败。若网络无法直连 GitHub，可配置 Koishi proxy-agent 代理，或手动下载模板包解压至 %s（或填入 extraTemplateDirs）后执行 pet.reload。',
+                this.options.dataDir,
+              )
+            }
+          })
+          .catch((err) => {
+            this.ctx.logger('petpet-reko').warn('Auto-update failed: %s', (err as Error).message)
+            if (this.templates.size === 0) {
+              this.ctx.logger('petpet-reko').warn(
+                '当前未加载到任何模板。若网络不通，请手动下载模板包解压至 %s（或填入 extraTemplateDirs）后执行 pet.reload。',
+                this.options.dataDir,
+              )
+            }
+          })
       }, 1000)
     }
   }
@@ -77,7 +92,26 @@ export class PetpetService extends Service {
 
     let fontCount = this.fontManager.scanDirectory(this.fontsDir)
 
-    const dirsToScan = [this.templatesDir, ...this.options.extraTemplateDirs.filter(Boolean)]
+    const dirsToScan: string[] = [this.templatesDir]
+    for (const extra of this.options.extraTemplateDirs.filter(Boolean)) {
+      const resolvedExtra = path.resolve(extra)
+      const nestedTemplates = path.join(resolvedExtra, 'templates')
+      if (
+        fs.existsSync(nestedTemplates) &&
+        fs.statSync(nestedTemplates).isDirectory() &&
+        !fs.existsSync(path.join(resolvedExtra, 'template.json')) &&
+        !fs.existsSync(path.join(resolvedExtra, 'data.json'))
+      ) {
+        // 兼容直接填写解压后的仓库根目录（例如 petpet-templates-main）
+        const rootFonts = path.join(resolvedExtra, 'fonts')
+        if (fs.existsSync(rootFonts)) {
+          fontCount += this.fontManager.scanDirectory(rootFonts)
+        }
+        dirsToScan.push(nestedTemplates)
+      } else {
+        dirsToScan.push(resolvedExtra)
+      }
+    }
     const disabled = new Set(this.options.disabledTemplates)
 
     for (const root of dirsToScan) {

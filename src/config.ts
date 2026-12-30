@@ -69,9 +69,15 @@ export const Config: Schema<PetpetConfig> = Schema.intersect([
   }).description('渲染与画质'),
 
   Schema.object({
-    dataDir: Schema.string().default('data/petpet-reko').description('模板、字体与预览缓存的数据根目录（相对 Koishi baseDir 或绝对路径）。'),
-    extraTemplateDirs: Schema.array(Schema.string()).default([]).description('额外本地模板目录列表（优先级高于远程缓存，方便调试自定义模板）。'),
-    autoUpdate: Schema.boolean().default(true).description('插件启动时是否自动从远程仓库检查并增量同步模板与字体。'),
+    dataDir: Schema.string()
+      .default('data/petpet-reko')
+      .description('模板、字体与预览缓存的数据根目录（相对 Koishi baseDir 或绝对路径）。若网络无法直连 GitHub，可手动下载模板压缩包，将里面的 templates/ 与 fonts/ 解压到此目录下。'),
+    extraTemplateDirs: Schema.array(Schema.string())
+      .default([])
+      .description('额外本地模板目录列表（优先级高于远程缓存）。网络不通时也可将手动下载解压后的模板目录（支持直接填写仓库根目录或其中的 templates 目录）填在这里，保存并发送 pet.reload 即可加载。'),
+    autoUpdate: Schema.boolean()
+      .default(true)
+      .description('网络通畅时在插件启动后自动从远程仓库检查并增量下载模板与字体，无需手动干预；如完全使用离线本地模板可关闭此项。'),
     updateMode: Schema.union([
       Schema.const('full_check' as const).description('full_check（下载新增模板并检查已有更新）'),
       Schema.const('full_update' as const).description('full_update（自动覆盖更新所有有变动的模板）'),
@@ -82,8 +88,8 @@ export const Config: Schema<PetpetConfig> = Schema.intersect([
         'https://raw.githubusercontent.com/DeepseaXX/petpet-templates/main/',
         'https://raw.githubusercontent.com/Dituon/petpet-templates/main/',
       ])
-      .description('远程模板仓库基础 URL 列表（按顺序优先尝试）。'),
+      .description('远程模板仓库基础 URL 列表（按顺序优先尝试；若拉取失败可配合 Koishi 的 proxy-agent 插件或在此填入可访问的镜像地址）。'),
     downloadConcurrency: Schema.number().min(1).max(16).default(8).description('远程同步文件时的并发下载数。'),
     metadataOverrides: Schema.dict(Schema.any()).default({}).description('按模板 ID 覆盖元数据（如 alias、inRandomList、hidden）。'),
-  }).description('模板源与同步'),
+  }).description('模板源与同步（网络通畅会自动拉取；网络不通请参考下方目录配置手动导入）'),
 ])

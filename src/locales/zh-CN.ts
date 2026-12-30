@@ -4,7 +4,7 @@ export default {
       description: '生成摸摸头/表情包或查看可用模板列表',
       messages: {
         'not-found': '未找到名为「{0}」的表情模板。',
-        'no-templates': '当前没有可用模板，请先执行 pet.update 下载模板或配置本地模板目录。',
+        'no-templates': '当前没有可用模板（可能是首次自动下载失败）。请检查网络/代理后执行 pet.update，或手动下载模板包解压至数据目录（或配置 extraTemplateDirs）后执行 pet.reload。',
         'render-failed': '模板「{0}」渲染失败，请检查日志。',
         'no-permission': '权限不足，仅管理员可执行此操作。',
         'missing-target': '请指定要操作的模板名或开关项（all / at / image / command / command_head）。',
