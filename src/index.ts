@@ -28,10 +28,13 @@ export const usage = `
 | \`pet.cooldown <毫秒>\` | \`冷却\` | 群管 / 管理员 | 设置本群触发冷却时间（单位：毫秒） |
 | \`pet.reload\` | \`重载\` | 3 级权限 | 热重载本地与缓存目录中的模板与字体 |
 | \`pet.update [-f]\` | \`更新\` | 3 级权限 | 从远程仓库增量同步模板与字体；加 \`-f\` 强制按 MD5 校验并覆盖拉取 |
+| \`pet.list [-i|-w]\` | \`模板列表\` | 所有人 | 查看当前仓库状态（本地/远程/混合）及模板与别名列表；\`-i\` 图片渲染（需 puppeteer），\`-w\` 纯文本 |
+| \`pet.info <模板>\` | \`模板信息\`、\`模板详情\` | 所有人 | 查看指定模板的别名、收图数量、是否接受文本及来源信息 |
+| \`pet.use <模板> [...目标]\` | \`模板\` | 所有人 | 强制按模板名匹配并生成表情（避免与 \`list\` / \`info\` 等子命令重名冲突） |
 `.trim()
 
 export const inject = {
-  optional: ['database'],
+  optional: ['database', 'puppeteer'],
 }
 
 export * from './config'

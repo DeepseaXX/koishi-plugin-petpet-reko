@@ -1,6 +1,7 @@
 import { h, type Context, type Session } from 'koishi'
 import type { PetpetConfig } from '../config'
-import type { PetpetService } from '../service/service'
+import { inspectTemplateRequirements } from '../core/inspect'
+import type { PetpetService, RepositoryStatus } from '../service/service'
 import { AvatarResolver, LruImagePool } from './avatar-resolver'
 import { extractImagesFromElements, extractTargetsFromSession, parseSessionForPet, parseTextOption, sanitizeTemplateToken } from './parser'
 import { isChannelAdmin, PermissionStore } from './permission-store'
@@ -155,6 +156,44 @@ export function registerPetpetHandlers(
     }
   }
 
+  function formatRepoStatusLine(status: RepositoryStatus): string {
+    const modeLabel =
+      status.mode === 'hybrid'
+        ? '混合（远程同步 + 本地额外目录）'
+        : status.mode === 'remote'
+          ? '远程'
+          : '本地'
+
+    const parts: string[] = [`仓库模式：${modeLabel}`]
+    if (status.mode !== 'local') {
+      const activeUrl = status.lastSyncUrl || status.repositoryUrls[0]
+      if (activeUrl) parts.push(`远程源：${activeUrl}`)
+    }
+    if (status.extraTemplateDirs.length > 0) {
+      parts.push(`本地额外目录：${status.extraTemplateDirs.length} 个（模板 ${status.extraDirTemplatesCount} 个）`)
+    }
+    if (status.lastSyncError) {
+      parts.push(`最近同步异常：${status.lastSyncError}`)
+    }
+    return parts.join(' | ')
+  }
+
+  async function sendPagedText(session: Session, pages: string[], allowForward: boolean): Promise<void> {
+    if (allowForward && session.platform !== 'qq' && session.platform !== 'qqguild') {
+      try {
+        const nodes = pages.map((p) => h('message', {}, p))
+        await session.send(h('message', { forward: true }, nodes))
+        return
+      } catch {
+        // Fallback to plain text if adapter fails forward
+      }
+    }
+
+    for (const page of pages) {
+      await session.send(page)
+    }
+  }
+
   async function sendTemplateList(session: Session): Promise<void> {
     const chCfg = await perms.getChannelConfig(session)
     const disabled = new Set([...config.disabledTemplates, ...chCfg.disabledTemplates])
@@ -193,19 +232,40 @@ export function registerPetpetHandlers(
     }
 
     const pages = service.getListText(disabled)
-    if (replyType === 'FORWARD_TEXT') {
-      try {
-        const nodes = pages.map((p) => h('message', {}, p))
-        await session.send(h('message', { forward: true }, nodes))
-        return
-      } catch {
-        // Fallback to plain text if adapter fails forward
+    await sendPagedText(session, pages, replyType === 'FORWARD_TEXT')
+  }
+
+  async function handleTemplateRenderCommand(
+    session: Session,
+    cleanTemplate: string,
+    args: string[],
+    textOption?: string,
+  ): Promise<string | void> {
+    let resolvedTemplateId = service.getTemplate(cleanTemplate)?.id
+    let prefixRestText = ''
+    if (!resolvedTemplateId) {
+      const prefixMatch = service.matchTemplatePrefix(cleanTemplate)
+      if (prefixMatch) {
+        resolvedTemplateId = prefixMatch.template.id
+        prefixRestText = prefixMatch.rest
       }
     }
 
-    for (const page of pages) {
-      await session.send(page)
+    if (!resolvedTemplateId) {
+      return session.text('commands.pet.messages.not-found', [cleanTemplate])
     }
+
+    const targets = extractTargetsFromSession(session, args, (id) => imagePool.get(id))
+    if (prefixRestText) {
+      targets.extraTokens = [prefixRestText, ...targets.extraTokens]
+      targets.rawExtraText = targets.extraTokens.join(' ')
+    }
+    if (typeof textOption === 'string' && textOption.trim()) {
+      const parsedText = parseTextOption(textOption)
+      targets.extraTokens = parsedText.tokens
+      targets.rawExtraText = parsedText.raw
+    }
+    await executeRenderAndSend(session, resolvedTemplateId, targets)
   }
 
   // Main command: pet
@@ -213,6 +273,8 @@ export function registerPetpetHandlers(
     .command(`${config.commandName} [template:string] [...args:string]`)
     .alias('表情', 'petpet')
     .option('text', '-t <text:string> 指定模板文本（含空格请加引号，多段用 | 分隔）')
+    .option('image', '-i 使用 Puppeteer 渲染列表图片（配合 pet list）')
+    .option('word', '-w 使用纯文本列表（配合 pet list）')
     .action(async ({ session, options }, template, ...args) => {
       if (!session) return
       const chCfg = await perms.getChannelConfig(session)
@@ -235,31 +297,63 @@ export function registerPetpetHandlers(
         return
       }
 
-      let resolvedTemplateId = service.getTemplate(cleanTemplate)?.id
-      let prefixRestText = ''
-      if (!resolvedTemplateId) {
-        const prefixMatch = service.matchTemplatePrefix(cleanTemplate)
-        if (prefixMatch) {
-          resolvedTemplateId = prefixMatch.template.id
-          prefixRestText = prefixMatch.rest
+      if (!service.getTemplate(cleanTemplate)) {
+        const subNameMap: Record<string, string> = {
+          on: 'on',
+          开启: 'on',
+          off: 'off',
+          关闭: 'off',
+          禁用: 'off',
+          prob: 'prob',
+          概率: 'prob',
+          cooldown: 'cooldown',
+          冷却: 'cooldown',
+          reload: 'reload',
+          重载: 'reload',
+          update: 'update',
+          更新: 'update',
+          list: 'list',
+          模板列表: 'list',
+          info: 'info',
+          模板信息: 'info',
+          模板详情: 'info',
+          use: 'use',
+          模板: 'use',
+        }
+        const sub = subNameMap[cleanTemplate.toLowerCase()]
+        if (sub) {
+          const quotedArgs = args
+            .map((a) => (/[\s"']/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a))
+            .join(' ')
+          const extraFlags: string[] = []
+          if (typeof options?.text === 'string' && options.text.trim()) {
+            extraFlags.push(`-t "${options.text.replace(/"/g, '\\"')}"`)
+          }
+          if (sub === 'list') {
+            if (options?.image) extraFlags.push('-i')
+            if (options?.word) extraFlags.push('-w')
+          }
+          const flagsStr = extraFlags.length > 0 ? ` ${extraFlags.join(' ')}` : ''
+          return session.execute(`${config.commandName}.${sub}${quotedArgs ? ` ${quotedArgs}` : ''}${flagsStr}`)
         }
       }
 
-      if (!resolvedTemplateId) {
-        return session.text('commands.pet.messages.not-found', [cleanTemplate])
-      }
+      return handleTemplateRenderCommand(session, cleanTemplate, args, options?.text)
+    })
 
-      const targets = extractTargetsFromSession(session, args, (id) => imagePool.get(id))
-      if (prefixRestText) {
-        targets.extraTokens = [prefixRestText, ...targets.extraTokens]
-        targets.rawExtraText = targets.extraTokens.join(' ')
+  cmd.subcommand('.use <template:string> [...args:string]')
+    .alias('模板')
+    .option('text', '-t <text:string> 指定模板文本（含空格请加引号，多段用 | 分隔）')
+    .action(async ({ session, options }, template, ...args) => {
+      if (!session) return
+      const chCfg = await perms.getChannelConfig(session)
+      if (!chCfg.commandEnabled) return
+
+      const cleanTemplate = template ? sanitizeTemplateToken(template) : ''
+      if (!cleanTemplate) {
+        return session.text('commands.pet.messages.missing-template')
       }
-      if (typeof options?.text === 'string' && options.text.trim()) {
-        const parsedText = parseTextOption(options.text)
-        targets.extraTokens = parsedText.tokens
-        targets.rawExtraText = parsedText.raw
-      }
-      await executeRenderAndSend(session, resolvedTemplateId, targets)
+      return handleTemplateRenderCommand(session, cleanTemplate, args, options?.text)
     })
 
   // Subcommands: on / off
@@ -362,6 +456,102 @@ export function registerPetpetHandlers(
       } catch (err) {
         return session?.text('commands.pet.messages.update-failed', [(err as Error).message])
       }
+    })
+
+  cmd.subcommand('.list')
+    .alias('模板列表')
+    .option('image', '-i 使用 Puppeteer 渲染图片发送')
+    .option('word', '-w 使用纯文本列表发送')
+    .action(async ({ session, options }) => {
+      if (!session) return
+      const chCfg = await perms.getChannelConfig(session)
+      if (!chCfg.commandEnabled) return
+
+      const disabled = new Set([...config.disabledTemplates, ...chCfg.disabledTemplates])
+      const useImage = options?.word ? false : options?.image ? true : config.listDefaultReplyType === 'IMAGE'
+
+      if (useImage) {
+        try {
+          const buf = await service.getListImage(disabled)
+          if (buf) {
+            await session.send(h.image(buf, 'image/png'))
+            return
+          }
+          if (options?.image) {
+            await session.send(session.text('commands.pet.messages.puppeteer-unavailable'))
+          }
+        } catch (err) {
+          ctx.logger('petpet-reko').warn('Puppeteer list render failed, falling back to text: %s', (err as Error).message)
+        }
+      }
+
+      const header = formatRepoStatusLine(service.getRepositoryStatus())
+      const pages = service.getListText(disabled, header)
+      const shouldForward = pages.length > 1 || (pages[0]?.length ?? 0) > 400
+      await sendPagedText(session, pages, shouldForward)
+    })
+
+  cmd.subcommand('.info <template:string>')
+    .alias('模板信息', '模板详情')
+    .action(async ({ session }, template) => {
+      if (!session) return
+      const chCfg = await perms.getChannelConfig(session)
+      if (!chCfg.commandEnabled) return
+
+      const clean = template ? sanitizeTemplateToken(template) : ''
+      if (!clean) {
+        return session.text('commands.pet.messages.missing-template')
+      }
+
+      const tpl = service.getTemplate(clean)
+      if (!tpl) {
+        return session.text('commands.pet.messages.not-found', [clean])
+      }
+
+      const req = inspectTemplateRequirements(tpl)
+      const repoStatus = service.getRepositoryStatus()
+      const tplSource = service.getTemplateSource(tpl.id)
+      const disabled = new Set([...config.disabledTemplates, ...chCfg.disabledTemplates])
+
+      const aliases = tpl.metadata.alias?.length ? tpl.metadata.alias.join('、') : '无'
+      const autoParts: string[] = []
+      if (req.usesSenderAvatar) autoParts.push('发送者头像')
+      if (req.usesBotAvatar) autoParts.push('机器人头像')
+      if (req.usesGroupAvatar) autoParts.push('群头像')
+      const autoNote = autoParts.length > 0 ? `（另自动使用：${autoParts.join('、')}）` : ''
+      const imageDesc =
+        req.imageCount > 0 ? `${req.imageCount} 张${autoNote}` : `0 张（无需额外传图${autoParts.length ? `，自动使用：${autoParts.join('、')}` : ''}）`
+
+      let textDesc = '否'
+      if (req.acceptsText) {
+        if (req.acceptsRawText && req.textSlotCount <= 1) {
+          textDesc = '是（支持整句文本，可用 -t "文本"）'
+        } else {
+          textDesc = `是（支持 ${req.textSlotCount} 段文本，多段可用 -t "a|b"）`
+        }
+      }
+
+      const sourceLabel = tplSource === 'extra-dir' ? '本地额外目录' : '数据目录'
+      const repoLabel =
+        repoStatus.mode === 'hybrid'
+          ? '混合（远程同步 + 本地额外目录）'
+          : repoStatus.mode === 'remote'
+            ? '远程'
+            : '本地'
+
+      const lines = [
+        `模板名称：${tpl.id}`,
+        `模板别名：${aliases}`,
+        `模板类型：${tpl.type === 'gif' ? 'GIF 动图' : '静态图片'}`,
+        `需要图片：${imageDesc}`,
+        `接受文本：${textDesc}`,
+        `模板来源：${sourceLabel}（当前仓库：${repoLabel}）`,
+        `本群状态：${disabled.has(tpl.id) ? '已禁用' : '已启用'}`,
+      ]
+      if (tpl.metadata.desc) {
+        lines.splice(2, 0, `模板说明：${tpl.metadata.desc}`)
+      }
+      return lines.join('\n')
     })
 
   // Prefixless keyword middleware

@@ -4,12 +4,15 @@ import type { UpdateMode } from './service/updater'
 
 export type ReplyType = 'TEMPLATE' | 'RANDOM' | 'TEXT' | 'FORWARD_TEXT'
 
+export type ListReplyType = 'TEXT' | 'IMAGE'
+
 export interface PetpetConfig {
   // 基础与触发
   commandName: string
   enableKeywordTrigger: boolean
   keyCommandHead: string
   defaultReplyType: ReplyType
+  listDefaultReplyType: ListReplyType
   defaultTemplate: string
   quotePlainTextAsTarget: boolean
 
@@ -49,6 +52,10 @@ export const Config: Schema<PetpetConfig> = Schema.intersect([
       Schema.const('TEXT' as const).description('分组纯文本列表'),
       Schema.const('RANDOM' as const).description('直接随机生成一张表情'),
     ]).default('TEMPLATE').description('仅输入主指令不带模板名时的默认回复方式。'),
+    listDefaultReplyType: Schema.union([
+      Schema.const('TEXT' as const).description('纯文本列表（支持合并转发）'),
+      Schema.const('IMAGE' as const).description('Puppeteer 渲染图片（需安装 puppeteer，不可用时自动降级为文本）'),
+    ]).default('TEXT').description('执行 pet list / pet.list 且未指定 -i / -w 选项时的默认回复方式。'),
     defaultTemplate: Schema.string().default('').description('仅输入主指令时直接使用的指定模板（留空则按默认回复方式处理）。'),
     quotePlainTextAsTarget: Schema.boolean().default(true).description('回复纯文本消息且未 @ 他人时，自动将被回复者作为目标头像。'),
   }).description('基础与触发（QQ 官方机器人需在群设置开启「获取群内全部消息」且不 @机器人 直接发送，才能稳定获取 @其他用户 的头像）'),

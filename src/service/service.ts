@@ -5,7 +5,7 @@ import { loadTemplateFromDir } from '../core/old-converter'
 import { renderTemplate } from '../core/renderer'
 import type { PetpetTemplate, RenderInput, RenderResult, TemplateMetadata } from '../core/types'
 import { FontManager } from './font-manager'
-import { formatTemplateListText, renderTemplatePreviewGrid } from './preview'
+import { formatTemplateListText, renderTemplateListWithPuppeteer, renderTemplatePreviewGrid } from './preview'
 import { TemplateUpdater, type UpdateMode, type UpdateSummary } from './updater'
 
 declare module 'koishi' {
@@ -29,12 +29,31 @@ export interface PetpetServiceOptions {
   metadataOverrides: Record<string, Partial<TemplateMetadata>>
 }
 
+export type TemplateSourceKind = 'data-dir' | 'extra-dir'
+
+export type RepositoryMode = 'remote' | 'local' | 'hybrid'
+
+export interface RepositoryStatus {
+  mode: RepositoryMode
+  autoUpdate: boolean
+  repositoryUrls: string[]
+  dataDir: string
+  extraTemplateDirs: string[]
+  dataDirTemplatesCount: number
+  extraDirTemplatesCount: number
+  lastSyncAt?: number
+  lastSyncUrl?: string
+  lastSyncError?: string
+}
+
 export class PetpetService extends Service {
   private templates = new Map<string, PetpetTemplate>()
+  private templateSources = new Map<string, TemplateSourceKind>()
   private aliasIndex = new Map<string, string>() // lowercase key/alias -> template id
   private fontManager = new FontManager()
   private updater: TemplateUpdater
   private updatingPromise: Promise<UpdateSummary> | null = null
+  private lastSyncInfo: { at: number; url?: string; error?: string } | null = null
 
   constructor(
     ctx: Context,
@@ -97,13 +116,14 @@ export class PetpetService extends Service {
 
   reload(): { templateCount: number; fontCount: number } {
     this.templates.clear()
+    this.templateSources.clear()
     this.aliasIndex.clear()
 
     let fontCount = this.fontManager.scanDirectory(this.fontsDir)
 
     const disabled = new Set(this.options.disabledTemplates)
 
-    const loadSingleTemplate = (id: string, tplDir: string) => {
+    const loadSingleTemplate = (id: string, tplDir: string, sourceKind: TemplateSourceKind) => {
       try {
         const tpl = loadTemplateFromDir(id, tplDir)
         if (!tpl) return false
@@ -117,6 +137,7 @@ export class PetpetService extends Service {
         }
 
         this.templates.set(tpl.id, tpl)
+        this.templateSources.set(tpl.id, sourceKind)
         return true
       } catch (err) {
         this.ctx.logger('petpet-reko').warn('Failed to load template %s: %s', id, (err as Error).message)
@@ -124,12 +145,12 @@ export class PetpetService extends Service {
       }
     }
 
-    const scanTemplatesDir = (root: string, depth = 0) => {
+    const scanTemplatesDir = (root: string, sourceKind: TemplateSourceKind, depth = 0) => {
       const resolvedRoot = path.resolve(root)
       if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) return
 
       // 兼容直接填写单个模板目录的情况
-      if (loadSingleTemplate(path.basename(resolvedRoot), resolvedRoot)) {
+      if (loadSingleTemplate(path.basename(resolvedRoot), resolvedRoot, sourceKind)) {
         return
       }
 
@@ -142,7 +163,7 @@ export class PetpetService extends Service {
       // 兼容直接填写解压后的仓库根目录（如 petpet-templates-main）
       const nestedTemplates = path.join(resolvedRoot, 'templates')
       if (depth === 0 && fs.existsSync(nestedTemplates) && fs.statSync(nestedTemplates).isDirectory()) {
-        scanTemplatesDir(nestedTemplates, depth + 1)
+        scanTemplatesDir(nestedTemplates, sourceKind, depth + 1)
       }
 
       const entries = fs.readdirSync(resolvedRoot, { withFileTypes: true })
@@ -151,7 +172,7 @@ export class PetpetService extends Service {
           continue
         }
         const tplDir = path.join(resolvedRoot, entry.name)
-        const loaded = loadSingleTemplate(entry.name, tplDir)
+        const loaded = loadSingleTemplate(entry.name, tplDir, sourceKind)
         // 兼容用户把整个仓库压缩包（如 petpet-templates-main）误放进 data/petpet-reko/templates/ 下
         if (!loaded && depth === 0) {
           const innerTemplates = path.join(tplDir, 'templates')
@@ -160,15 +181,15 @@ export class PetpetService extends Service {
             if (fs.existsSync(innerFonts)) {
               fontCount += this.fontManager.scanDirectory(innerFonts)
             }
-            scanTemplatesDir(innerTemplates, depth + 1)
+            scanTemplatesDir(innerTemplates, sourceKind, depth + 1)
           }
         }
       }
     }
 
-    const dirsToScan: string[] = [this.templatesDir, ...this.options.extraTemplateDirs.filter(Boolean)]
-    for (const dir of dirsToScan) {
-      scanTemplatesDir(dir, 0)
+    scanTemplatesDir(this.templatesDir, 'data-dir', 0)
+    for (const dir of this.options.extraTemplateDirs.filter(Boolean)) {
+      scanTemplatesDir(dir, 'extra-dir', 0)
     }
 
     // Build alias index
@@ -200,8 +221,19 @@ export class PetpetService extends Service {
           excludeTemplates: new Set(this.options.disabledTemplates),
           concurrency: this.options.downloadConcurrency,
         })
+        this.lastSyncInfo = {
+          at: Date.now(),
+          url: summary.sourceUrl,
+          error: summary.errors[0],
+        }
         this.reload()
         return summary
+      } catch (err) {
+        this.lastSyncInfo = {
+          at: Date.now(),
+          error: (err as Error).message,
+        }
+        throw err
       } finally {
         this.updatingPromise = null
       }
@@ -276,7 +308,54 @@ export class PetpetService extends Service {
     return renderTemplatePreviewGrid(this.listTemplates(), this.cacheDir)
   }
 
-  getListText(disabledIds?: Set<string>): string[] {
-    return formatTemplateListText(this.listTemplates(), disabledIds)
+  getListText(disabledIds?: Set<string>, header?: string): string[] {
+    return formatTemplateListText(this.listTemplates(), disabledIds, header)
+  }
+
+  async getListImage(disabledIds?: Set<string>): Promise<Buffer | null> {
+    return renderTemplateListWithPuppeteer(
+      this.ctx,
+      this.listTemplates(),
+      this.getRepositoryStatus(),
+      disabledIds,
+    )
+  }
+
+  getTemplateSource(id: string): TemplateSourceKind | undefined {
+    return this.templateSources.get(id)
+  }
+
+  getRepositoryStatus(): RepositoryStatus {
+    const repositoryUrls = this.options.repositoryUrls.map((u) => u.trim()).filter(Boolean)
+    const extraTemplateDirs = this.options.extraTemplateDirs.map((d) => d.trim()).filter(Boolean)
+    const hasRemote = this.options.autoUpdate && repositoryUrls.length > 0
+    const hasExtraLocal = extraTemplateDirs.length > 0
+
+    let mode: RepositoryMode = 'local'
+    if (hasRemote && hasExtraLocal) {
+      mode = 'hybrid'
+    } else if (hasRemote) {
+      mode = 'remote'
+    }
+
+    let dataDirTemplatesCount = 0
+    let extraDirTemplatesCount = 0
+    for (const src of this.templateSources.values()) {
+      if (src === 'extra-dir') extraDirTemplatesCount++
+      else dataDirTemplatesCount++
+    }
+
+    return {
+      mode,
+      autoUpdate: this.options.autoUpdate,
+      repositoryUrls,
+      dataDir: this.options.dataDir,
+      extraTemplateDirs,
+      dataDirTemplatesCount,
+      extraDirTemplatesCount,
+      lastSyncAt: this.lastSyncInfo?.at,
+      lastSyncUrl: this.lastSyncInfo?.url,
+      lastSyncError: this.lastSyncInfo?.error,
+    }
   }
 }

@@ -12,12 +12,13 @@ import {
   stripLeadingBotMention,
 } from '../src/bot/parser'
 import { applyFilterPipeline } from '../src/core/filters'
+import { inspectTemplateRequirements } from '../src/core/inspect'
 import { evaluateLength } from '../src/core/length'
 import { convertOldTemplate, loadTemplateFromDir } from '../src/core/old-converter'
 import { renderTemplate } from '../src/core/renderer'
 import { expandTextTemplate, layoutTextElement, normalizeTextAlign, normalizeTextBaseline } from '../src/core/text'
 import { FontManager } from '../src/service/font-manager'
-import { renderTemplatePreviewGrid } from '../src/service/preview'
+import { buildTemplateListHtml, formatTemplateListText, renderTemplatePreviewGrid } from '../src/service/preview'
 
 async function makeTestPng(color: string, w = 128, h = 128): Promise<Buffer> {
   const c = createCanvas(w, h)
@@ -360,4 +361,111 @@ test('Text layout zoom scaling, baseline/align aliases, and text element height 
   )
   assert.ok(negEndRes.buffer.subarray(0, 6).toString('ascii').startsWith('GIF8'))
   assert.ok(negEndRes.buffer.length > 200)
+})
+
+test('inspectTemplateRequirements detects image counts and text acceptance', () => {
+  const zeroImgNoUserText = inspectTemplateRequirements({
+    id: 'only_sender',
+    basePath: process.cwd(),
+    type: 'image',
+    metadata: {},
+    elements: [
+      { type: 'image', key: 'from', coords: [0, 0, 100, 100] },
+      { type: 'image', key: 'bot', coords: [100, 0, 100, 100] },
+      { type: 'text', text: '发送者：$from，目标：$to，转义：\\$0', coords: [10, 10] },
+    ],
+    canvas: { width: 200, height: 100 },
+    delay: 0,
+  })
+  assert.equal(zeroImgNoUserText.imageCount, 0)
+  assert.equal(zeroImgNoUserText.usesSenderAvatar, true)
+  assert.equal(zeroImgNoUserText.usesBotAvatar, true)
+  assert.equal(zeroImgNoUserText.acceptsText, false)
+
+  const oneImgRawText = inspectTemplateRequirements({
+    id: 'raw_text',
+    basePath: process.cwd(),
+    type: 'image',
+    metadata: {},
+    elements: [
+      { type: 'image', key: 'to', coords: [0, 0, 100, 100] },
+      { type: 'text', text: '好消息：${raw:-默认内容}', coords: [10, 10] },
+    ],
+    canvas: { width: 100, height: 100 },
+    delay: 0,
+  })
+  assert.equal(oneImgRawText.imageCount, 1)
+  assert.equal(oneImgRawText.acceptsText, true)
+  assert.equal(oneImgRawText.acceptsRawText, true)
+  assert.equal(oneImgRawText.textSlotCount, 1)
+
+  const multiImgMultiText = inspectTemplateRequirements({
+    id: 'two_imgs',
+    basePath: process.cwd(),
+    type: 'gif',
+    metadata: {},
+    elements: [
+      { type: 'image', key: ['0', '1'], coords: [0, 0, 50, 50] },
+      { type: 'text', text: ['${0:-甲}', '${1:-乙}'], coords: [10, 10] },
+    ],
+    canvas: { width: 100, height: 100, length: 2 },
+    delay: 60,
+  })
+  assert.equal(multiImgMultiText.imageCount, 2)
+  assert.equal(multiImgMultiText.acceptsText, true)
+  assert.equal(multiImgMultiText.textSlotCount, 2)
+})
+
+test('formatTemplateListText prepends optional repository header', () => {
+  const pages = formatTemplateListText(
+    [
+      {
+        id: 'pet',
+        basePath: process.cwd(),
+        type: 'gif',
+        metadata: { alias: ['摸', '摸摸'] },
+        elements: [],
+        canvas: {},
+        delay: 50,
+      },
+    ],
+    undefined,
+    '仓库模式：远程',
+  )
+  assert.equal(pages.length, 1)
+  assert.ok(pages[0].startsWith('仓库模式：远程\n共 1 个模板：\n\n模板范围 P:'))
+  assert.ok(pages[0].includes('> pet'))
+  assert.ok(pages[0].includes('摸, 摸摸'))
+})
+
+test('buildTemplateListHtml renders escaped template cards and repo badge', () => {
+  const html = buildTemplateListHtml(
+    [
+      {
+        id: 'pet<script>',
+        basePath: process.cwd(),
+        type: 'gif',
+        metadata: { alias: ['摸&揉'] },
+        elements: [],
+        canvas: {},
+        delay: 50,
+      },
+    ],
+    {
+      mode: 'hybrid',
+      autoUpdate: true,
+      repositoryUrls: ['https://example.com/repo/'],
+      dataDir: 'data/petpet-reko',
+      extraTemplateDirs: ['extra'],
+      dataDirTemplatesCount: 0,
+      extraDirTemplatesCount: 1,
+    },
+    new Set(['pet<script>']),
+  )
+  assert.ok(html.includes('混合模式（远程 + 本地）'))
+  assert.ok(html.includes('pet&lt;script&gt;'))
+  assert.ok(html.includes('摸&amp;揉'))
+  assert.ok(!html.includes('<script>'))
+  assert.ok(html.includes('GIF'))
+  assert.ok(html.includes('已禁用'))
 })
