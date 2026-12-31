@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
-import { createCanvas } from '@napi-rs/canvas'
+import { createCanvas, GlobalFonts } from '@napi-rs/canvas'
 import { isOpenIdLike, sanitizeDisplayName } from '../src/bot/avatar-resolver'
 import {
   extractTargetsFromSession,
@@ -700,21 +700,25 @@ test('Text bottom positioning uses text cw/ch and inspectTemplateRequirements de
     process.cwd(),
   )
   const res = await renderTemplate(bibleLike, { images: { to: blackImg }, texts: { raw: 'CLASSIC' } })
+  assert.equal(res.width, 120)
+  assert.equal(res.height, 141)
   const frames = await decodeImageFrames(res.buffer)
-  // Find average y of red text pixels (R - B > 100)
-  let sumY = 0
-  let cnt = 0
-  for (let y = 0; y < frames[0].height; y++) {
-    for (let x = 0; x < frames[0].width; x++) {
-      const idx = (y * frames[0].width + x) * 4
-      if (frames[0].data[idx] - frames[0].data[idx + 2] > 100) {
-        sumY += y
-        cnt++
+  if (GlobalFonts.families.length > 0) {
+    // Find average y of red text pixels (R - B > 100)
+    let sumY = 0
+    let cnt = 0
+    for (let y = 0; y < frames[0].height; y++) {
+      for (let x = 0; x < frames[0].width; x++) {
+        const idx = (y * frames[0].width + x) * 4
+        if (frames[0].data[idx] - frames[0].data[idx + 2] > 100) {
+          sumY += y
+          cnt++
+        }
       }
     }
+    assert.ok(cnt > 0, 'Expected red text pixels to be drawn')
+    assert.ok(sumY / cnt > 80, `Expected bottom text below avatar (y > 80), got avg y=${sumY / cnt}`)
   }
-  assert.ok(cnt > 0, 'Expected red text pixels to be drawn')
-  assert.ok(sumY / cnt > 80, `Expected bottom text below avatar (y > 80), got avg y=${sumY / cnt}`)
 
   // Mirage filter key inspection
   const mirageReq = inspectTemplateRequirements({

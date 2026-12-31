@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { createCanvas, type Canvas, type SKRSContext2D } from '@napi-rs/canvas'
+import { createCanvas, GlobalFonts, type Canvas, type SKRSContext2D } from '@napi-rs/canvas'
 import { decodeImageFrames, encodeGifFrames } from './codec'
 import { deformImageRGBA, toAbsoluteDeformCoords, type Point2D } from './deformer'
 import { buildEvaluationOrder } from './dependency'
@@ -31,7 +31,31 @@ import type {
   XYWHCoords,
 } from './types'
 
-const FONT_FALLBACK_CHAIN = '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "SimHei", sans-serif'
+const BASE_FONT_FALLBACKS = [
+  'Microsoft YaHei',
+  'PingFang SC',
+  'Noto Sans CJK SC',
+  'Noto Sans CJK',
+  'Source Han Sans SC',
+  'WenQuanYi Micro Hei',
+  'WenQuanYi Zen Hei',
+  'Droid Sans Fallback',
+  'SimHei',
+  'DejaVu Sans',
+  'Liberation Sans',
+  'Ubuntu',
+  'FreeSans',
+  'Arial',
+]
+
+function getFontFallbackChain(): string {
+  const sysFirst = GlobalFonts.families[0]?.family
+  const list =
+    sysFirst && !BASE_FONT_FALLBACKS.includes(sysFirst)
+      ? [...BASE_FONT_FALLBACKS, sysFirst]
+      : BASE_FONT_FALLBACKS
+  return `${list.map((f) => `"${f}"`).join(', ')}, sans-serif`
+}
 const NUMBERED_PNG_REGEX = /^(\d+)\.png$/i
 
 function pickFrameValue<T>(val: T | T[] | undefined, frameIndex: number, fallback: T): T {
@@ -498,6 +522,7 @@ export async function renderTemplate(
     return { x, y, w, h }
   }
 
+  const fontFallbackChain = getFontFallbackChain()
   const measureCanvas = createCanvas(1, 1)
   const measureCtx = measureCanvas.getContext('2d')
 
@@ -532,7 +557,7 @@ export async function renderTemplate(
           text: expanded,
           maxWidth,
           fontFamily,
-          fontFallbackChain: FONT_FALLBACK_CHAIN,
+          fontFallbackChain,
           size,
           minSize,
           maxSize,
@@ -896,7 +921,7 @@ export async function renderTemplate(
           y: p.y,
           maxWidth: p.maxWidth,
           fontFamily: p.fontFamily,
-          fontFallbackChain: FONT_FALLBACK_CHAIN,
+          fontFallbackChain,
           size: p.size,
           minSize: p.minSize,
           maxSize: p.maxSize,
