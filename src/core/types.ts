@@ -73,6 +73,7 @@ export interface TemplateCanvas {
   height?: LengthValue
   color?: string | string[]
   length?: number | LengthValue
+  reverse?: boolean
 }
 
 export interface ImageElementTemplate {
@@ -80,7 +81,7 @@ export interface ImageElementTemplate {
   id?: string
   key?: string | string[]
   src?: string | string[]
-  coords?: ImageCoords | ImageCoords[]
+  coords?: ImageCoords | null | (ImageCoords | null)[]
   crop?: CropSpec | CropSpec[]
   fit?: FitType | FitType[]
   position?: OffsetSpec | OffsetSpec[]
@@ -128,6 +129,8 @@ export interface TextElementTemplate {
 export interface BackgroundElementTemplate {
   type: 'background'
   id?: string
+  src?: string
+  reverse?: boolean
   start?: number
   end?: number
 }

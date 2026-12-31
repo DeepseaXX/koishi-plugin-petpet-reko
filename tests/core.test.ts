@@ -11,6 +11,7 @@ import {
   sanitizeTemplateToken,
   stripLeadingBotMention,
 } from '../src/bot/parser'
+import { decodeImageFrames, encodeGifFrames } from '../src/core/codec'
 import { applyFilterPipeline } from '../src/core/filters'
 import { inspectTemplateRequirements } from '../src/core/inspect'
 import { evaluateLength } from '../src/core/length'
@@ -188,6 +189,51 @@ test('Filter pipeline covers swirl, bulge, swim, oil, halftone, pixelate, invert
   )
   assert.equal(out.length, data.length)
   assert.notDeepEqual(out, data)
+})
+
+test('HSB filter supports hue, saturation, brightness and frame array parameters', () => {
+  // Pure red pixel (255, 0, 0)
+  const red = new Uint8ClampedArray([255, 0, 0, 255])
+  const hueShift = [0, 1 / 3, 2 / 3]
+
+  const frame0 = applyFilterPipeline(
+    red,
+    1,
+    1,
+    [{ type: 'HSB', hue: hueShift }],
+    { frameIndex: 0, totalFrames: 3, getImage: () => null },
+  )
+  assert.deepEqual(Array.from(frame0), [255, 0, 0, 255])
+
+  // +1/3 hue shift turns red into green
+  const frame1 = applyFilterPipeline(
+    red,
+    1,
+    1,
+    [{ type: 'HSB', hue: hueShift }],
+    { frameIndex: 1, totalFrames: 3, getImage: () => null },
+  )
+  assert.deepEqual(Array.from(frame1), [0, 255, 0, 255])
+
+  // +2/3 hue shift turns red into blue
+  const frame2 = applyFilterPipeline(
+    red,
+    1,
+    1,
+    [{ type: 'HSB', hue: hueShift }],
+    { frameIndex: 2, totalFrames: 3, getImage: () => null },
+  )
+  assert.deepEqual(Array.from(frame2), [0, 0, 255, 255])
+
+  // Negative hue shift & saturation/brightness full names
+  const neg = applyFilterPipeline(
+    red,
+    1,
+    1,
+    [{ type: 'hsb', hue: -4 / 3, saturation: 0, brightness: 0 }],
+    { frameIndex: 0, totalFrames: 1, getImage: () => null },
+  )
+  assert.deepEqual(Array.from(neg), [0, 0, 255, 255])
 })
 
 test('renderTemplatePreviewGrid generates valid PNG buffer', async () => {
@@ -468,4 +514,218 @@ test('buildTemplateListHtml renders escaped template cards and repo badge', () =
   assert.ok(!html.includes('<script>'))
   assert.ok(html.includes('GIF'))
   assert.ok(html.includes('已禁用'))
+})
+
+test('Symmetry [x1,y1,x2,y2] crop, pre-crop cw/ch, and rendered element width/height vars', async () => {
+  // Quadrants: TL=red, TR=green, BL=blue, BR=yellow on 200x140 image
+  const c = createCanvas(200, 140)
+  const g = c.getContext('2d')
+  g.fillStyle = '#ff0000'
+  g.fillRect(0, 0, 100, 70)
+  g.fillStyle = '#00ff00'
+  g.fillRect(100, 0, 100, 70)
+  g.fillStyle = '#0000ff'
+  g.fillRect(0, 70, 100, 70)
+  g.fillStyle = '#ffff00'
+  g.fillRect(100, 70, 100, 70)
+  const quadPng = await c.encode('png')
+
+  // Same structure as down_symmetry / center_symmetry
+  const downSym = convertOldTemplate(
+    'down_symmetry',
+    {
+      type: 'IMG',
+      avatar: [
+        { type: 'TO', pos: [0, 'height/2', 'width', 'height/2'], crop: [0, 50, 100, 100], cropType: 'PERCENT' },
+        { type: 'TO', pos: [0, 0, 'width', 'height/2'], crop: [0, 50, 100, 100], cropType: 'PERCENT', style: ['FLIP'] },
+      ],
+      background: { size: ['avatar0Width', 'avatar0Height*2'] },
+    },
+    process.cwd(),
+  )
+  const res = await renderTemplate(downSym, { images: { to: quadPng }, texts: {} })
+  assert.equal(res.width, 200)
+  assert.equal(res.height, 140)
+  const decoded = await decodeImageFrames(res.buffer)
+  // Top-left pixel should come from bottom-left quadrant flipped (blue, not red and not transparent)
+  const tlOff = (10 * 200 + 10) * 4
+  assert.ok(decoded[0].data[tlOff + 2] > 200 && decoded[0].data[tlOff] < 30)
+  assert.equal(decoded[0].data[tlOff + 3], 255)
+})
+
+test('Aspect-ratio auto-height when h evaluates to 0, leading null P4A coords, and [0,0,0,0] hidden frames', async () => {
+  const rectPng = await makeTestPng('#336699', 200, 100)
+
+  // no_response style: w=400, h evaluates to ~0 -> auto proportional h = 400 * (100/200) = 200
+  const noRespRes = await renderTemplate(
+    {
+      id: 'no_response_like',
+      basePath: process.cwd(),
+      type: 'image',
+      metadata: {},
+      elements: [
+        {
+          type: 'image',
+          id: 'avatar',
+          key: 'to',
+          coords: [0, 50, 400, '100cw / 1050px / 100ch'],
+          filter: [{ type: 'gray' }],
+        },
+      ],
+      canvas: { width: 400, height: '50px + avatar_height', color: '#ffffff' },
+      delay: 65,
+    },
+    { images: { to: rectPng }, texts: {} },
+  )
+  assert.equal(noRespRes.width, 400)
+  assert.equal(noRespRes.height, 250)
+
+  // Leading null in per-frame coords & [0,0,0,0] should leave frame 0 completely transparent
+  const gifRes = await renderTemplate(
+    {
+      id: 'leading_null_coords',
+      basePath: process.cwd(),
+      type: 'gif',
+      metadata: {},
+      elements: [
+        {
+          type: 'image',
+          key: 'to',
+          crop: [[['50%', 0], [0, '100%'], ['100%', '100%']]],
+          coords: [
+            null,
+            [[10, 10], [10, 90], [90, 90], [90, 10], [0, 0]],
+          ],
+        },
+        {
+          type: 'image',
+          key: 'to',
+          coords: [
+            [0, 0, 0, 0],
+            [20, 20, 40, 40],
+          ],
+        },
+      ],
+      canvas: { width: 100, height: 100, length: 2 },
+      delay: 50,
+    },
+    { images: { to: rectPng }, texts: {} },
+  )
+  assert.equal(gifRes.frameCount, 2)
+  const frames = await decodeImageFrames(gifRes.buffer)
+  // Frame 0 must have zero opaque pixels
+  let frame0Opaque = 0
+  for (let i = 3; i < frames[0].data.length; i += 4) {
+    if (frames[0].data[i] > 0) frame0Opaque++
+  }
+  assert.equal(frame0Opaque, 0)
+})
+
+test('Frame length inference with element start offset and IMG reverse template with animated GIF input', async () => {
+  const redFrame = { width: 32, height: 32, data: new Uint8ClampedArray(32 * 32 * 4), delayMs: 50 }
+  const blueFrame = { width: 32, height: 32, data: new Uint8ClampedArray(32 * 32 * 4), delayMs: 50 }
+  for (let i = 0; i < 32 * 32; i++) {
+    redFrame.data[i * 4] = 255
+    redFrame.data[i * 4 + 3] = 255
+    blueFrame.data[i * 4 + 2] = 255
+    blueFrame.data[i * 4 + 3] = 255
+  }
+  const twoFrameGif = encodeGifFrames([redFrame, blueFrame]).buffer
+
+  // reverse template (type: IMG, reverse: true) receiving 2-frame GIF should output reversed 2-frame GIF
+  const revTpl = convertOldTemplate(
+    'reverse',
+    {
+      type: 'IMG',
+      avatar: [{ type: 'TO', pos: [0, 0, 'width', 'height'] }],
+      background: { size: ['avatar0Width', 'avatar0Height'] },
+      reverse: true,
+    },
+    process.cwd(),
+  )
+  const revRes = await renderTemplate(revTpl, { images: { to: twoFrameGif }, texts: {} })
+  assert.equal(revRes.mimeType, 'image/gif')
+  assert.equal(revRes.frameCount, 2)
+  const revDecoded = await decodeImageFrames(revRes.buffer)
+  // Frame 0 should now be blue, Frame 1 should be red
+  assert.ok(revDecoded[0].data[2] > 200 && revDecoded[0].data[0] < 50)
+  assert.ok(revDecoded[1].data[0] > 200 && revDecoded[1].data[2] < 50)
+
+  // flush-like start offset frame count inference: start=3 + 4 coords = 7 frames
+  const flushLike = await renderTemplate(
+    {
+      id: 'flush_like',
+      basePath: process.cwd(),
+      type: 'gif',
+      metadata: {},
+      elements: [
+        { type: 'image', key: 'to', coords: [[0, 0, 32, 32], [0, 0, 32, 32], [0, 0, 32, 32]], end: 2 },
+        {
+          type: 'image',
+          key: 'to',
+          coords: [[0, 0, 32, 32], [0, 0, 32, 32], [0, 0, 32, 32], [0, 0, 32, 32]],
+          start: 3,
+        },
+      ],
+      canvas: { width: 32, height: 32 },
+      delay: 50,
+    },
+    { images: { to: twoFrameGif }, texts: {} },
+  )
+  assert.equal(flushLike.frameCount, 7)
+})
+
+test('Text bottom positioning uses text cw/ch and inspectTemplateRequirements detects mirage filter key', async () => {
+  // bible-like bottom text: y = 100vh - 100ch should render near bottom, leaving top area black
+  const blackImg = await makeTestPng('#222222', 120, 80)
+  const bibleLike = convertOldTemplate(
+    'bible_like',
+    {
+      type: 'IMG',
+      avatar: [{ type: 'TO', pos: [0, 0, 'width', 'height'], style: ['GRAY'] }],
+      text: [
+        {
+          text: '$txt1[CLASSIC]',
+          size: 28,
+          color: '#ff0000',
+          pos: [0, 0, 120],
+          align: 'CENTER',
+          wrap: 'ZOOM',
+          position: ['CENTER', 'BOTTOM'],
+          greedy: true,
+        },
+      ],
+      background: { color: '#000000', size: ['avatar0Width', 'avatar0Height + text0Height * 1.4 + 12'] },
+    },
+    process.cwd(),
+  )
+  const res = await renderTemplate(bibleLike, { images: { to: blackImg }, texts: { raw: 'CLASSIC' } })
+  const frames = await decodeImageFrames(res.buffer)
+  // Find average y of red text pixels (R - B > 100)
+  let sumY = 0
+  let cnt = 0
+  for (let y = 0; y < frames[0].height; y++) {
+    for (let x = 0; x < frames[0].width; x++) {
+      const idx = (y * frames[0].width + x) * 4
+      if (frames[0].data[idx] - frames[0].data[idx + 2] > 100) {
+        sumY += y
+        cnt++
+      }
+    }
+  }
+  assert.ok(cnt > 0, 'Expected red text pixels to be drawn')
+  assert.ok(sumY / cnt > 80, `Expected bottom text below avatar (y > 80), got avg y=${sumY / cnt}`)
+
+  // Mirage filter key inspection
+  const mirageReq = inspectTemplateRequirements({
+    id: 'mirage',
+    basePath: process.cwd(),
+    type: 'image',
+    metadata: {},
+    elements: [{ type: 'image', key: 'to', coords: [0, 0, '100cw', '100ch'], filter: [{ type: 'mirage', key: 'from' }] }],
+    canvas: { width: 'to_width', height: 'to_height' },
+    delay: 65,
+  })
+  assert.equal(mirageReq.imageCount, 1)
+  assert.equal(mirageReq.usesSenderAvatar, true)
 })

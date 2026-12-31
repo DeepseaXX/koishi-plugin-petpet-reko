@@ -53,10 +53,27 @@ function isP4ACoords(c: unknown): c is P4ACoords {
   )
 }
 
-function isPerFrameImageCoords(c: unknown): c is ImageCoords[] {
+function isPerFrameImageCoords(c: unknown): c is (ImageCoords | null)[] {
   if (!Array.isArray(c) || c.length === 0) return false
   if (isP4ACoords(c)) return false
-  return Array.isArray(c[0])
+  const firstNonNull = c.find((item) => item !== null && item !== undefined)
+  if (firstNonNull === undefined) return true
+  return Array.isArray(firstNonNull)
+}
+
+function isSinglePolygonCrop(c: unknown): c is [LengthValue, LengthValue][] {
+  return (
+    Array.isArray(c) &&
+    c.length >= 3 &&
+    c.every((pt) => Array.isArray(pt) && pt.length === 2 && !Array.isArray(pt[0]) && typeof pt[0] !== 'object')
+  )
+}
+
+function isPerFrameCropList(c: unknown): c is CropSpec[] {
+  if (!Array.isArray(c) || c.length === 0) return false
+  if (isSinglePolygonCrop(c)) return false
+  const first = c[0]
+  return first === null || typeof first === 'object' || Array.isArray(first)
 }
 
 function isPerFrameTextCoords(c: unknown): c is TextCoords[] {
@@ -177,16 +194,25 @@ function applyCropToFrame(frame: DecodedFrame, crop: CropSpec): DecodedFrame {
         delayMs: frame.delayMs,
       }
     }
-    // [w, h] or [x, y, w, h]
+    // [w, h] or [x1, y1, x2, y2]
     let x = 0, y = 0, w = frame.width, h = frame.height
-    if (crop.length === 2) {
+    if (crop.length === 1) {
+      const side = Math.max(1, Math.round(evaluateLength(crop[0] as LengthValue, { ...ctxBase, basePercent: frame.width }, frame.width)))
+      w = side
+      h = side
+    } else if (crop.length === 2) {
       w = Math.max(1, Math.round(evaluateLength(crop[0] as LengthValue, { ...ctxBase, basePercent: frame.width }, frame.width)))
       h = Math.max(1, Math.round(evaluateLength(crop[1] as LengthValue, { ...ctxBase, basePercent: frame.height }, frame.height)))
     } else if (crop.length >= 4) {
-      x = Math.round(evaluateLength(crop[0] as LengthValue, { ...ctxBase, basePercent: frame.width }, 0))
-      y = Math.round(evaluateLength(crop[1] as LengthValue, { ...ctxBase, basePercent: frame.height }, 0))
-      w = Math.max(1, Math.round(evaluateLength(crop[2] as LengthValue, { ...ctxBase, basePercent: frame.width }, frame.width)))
-      h = Math.max(1, Math.round(evaluateLength(crop[3] as LengthValue, { ...ctxBase, basePercent: frame.height }, frame.height)))
+      const x1 = Math.round(evaluateLength(crop[0] as LengthValue, { ...ctxBase, basePercent: frame.width }, 0))
+      const y1 = Math.round(evaluateLength(crop[1] as LengthValue, { ...ctxBase, basePercent: frame.height }, 0))
+      const x2 = Math.round(evaluateLength(crop[2] as LengthValue, { ...ctxBase, basePercent: frame.width }, frame.width))
+      const y2 = Math.round(evaluateLength(crop[3] as LengthValue, { ...ctxBase, basePercent: frame.height }, frame.height))
+      if (x1 === 0 && y1 === 0 && x2 === 0 && y2 === 0) return frame
+      x = Math.min(x1, x2)
+      y = Math.min(y1, y2)
+      w = Math.max(1, Math.abs(x2 - x1))
+      h = Math.max(1, Math.abs(y2 - y1))
     }
     const c = createCanvas(w, h)
     const g = c.getContext('2d')
@@ -341,21 +367,40 @@ export async function renderTemplate(
     return []
   }
 
-  const numberedBgFrames = listNumberedPngs(template.basePath)
-  const preloadedBgFrames: DecodedFrame[] = []
-  const hasBgElement = template.elements.some((e) => e.type === 'background')
-  if (hasBgElement && numberedBgFrames.length > 0) {
-    for (const f of numberedBgFrames) {
-      const decoded = await decodeImageFrames(fs.readFileSync(f))
-      if (decoded[0]) preloadedBgFrames.push(decoded[0])
+  const bgElement = template.elements.find((e): e is BackgroundElementTemplate => e.type === 'background')
+  let preloadedBgFrames: DecodedFrame[] = []
+  if (bgElement) {
+    if (bgElement.src) {
+      preloadedBgFrames = [...(await loadLocal(bgElement.src))]
+    } else {
+      const numberedBgFrames = listNumberedPngs(template.basePath)
+      for (const f of numberedBgFrames) {
+        const decoded = await decodeImageFrames(fs.readFileSync(f))
+        if (decoded[0]) preloadedBgFrames.push(decoded[0])
+      }
+    }
+    if (bgElement.reverse && preloadedBgFrames.length > 1) {
+      preloadedBgFrames.reverse()
     }
   }
 
-  // Preload all src assets referenced by image elements
+  // Preload all src assets referenced by image elements (and mirage filter src/default)
   for (const el of template.elements) {
-    if (el.type === 'image' && el.src) {
-      const srcs = Array.isArray(el.src) ? el.src : [el.src]
-      for (const s of srcs) await loadLocal(s)
+    if (el.type === 'image') {
+      if (el.src) {
+        const srcs = Array.isArray(el.src) ? el.src : [el.src]
+        for (const s of srcs) await loadLocal(s)
+      }
+      const flatFilters = Array.isArray(el.filter) ? el.filter.flat() : []
+      for (const fl of flatFilters) {
+        if (fl && typeof fl === 'object' && String(fl.type ?? '').toLowerCase() === 'mirage') {
+          const mSrc = (fl.src ?? fl.default) as string | string[] | undefined
+          if (mSrc) {
+            const list = Array.isArray(mSrc) ? mSrc : [mSrc]
+            for (const s of list) if (s) await loadLocal(s)
+          }
+        }
+      }
     }
   }
 
@@ -374,27 +419,83 @@ export async function renderTemplate(
   let canvasW = preloadedBgFrames[0]?.width ?? 300
   let canvasH = preloadedBgFrames[0]?.height ?? 300
 
+  const pickPossiblyReversedFrame = (frames: DecodedFrame[], localIdx: number, reverse?: boolean): DecodedFrame => {
+    const idx = localIdx % frames.length
+    return reverse ? frames[frames.length - 1 - idx] : frames[idx]
+  }
+
   const resolveImageElementSource = (el: ImageElementTemplate, frameIdx: number): DecodedFrame | null => {
+    const offset = el.start ?? 0
+    const localIdx = Math.max(0, frameIdx - offset)
     if (el.src) {
-      const srcVal = pickFrameValue(el.src, frameIdx, '')
+      const srcVal = pickFrameValue(el.src, localIdx, '')
       if (srcVal) {
         const abs = path.resolve(template.basePath, srcVal)
         const frames = localCache.get(abs)
         if (frames && frames.length > 0) {
-          const offset = el.start ?? 0
-          const localIdx = Math.max(0, frameIdx - offset)
-          return frames[localIdx % frames.length]
+          return pickPossiblyReversedFrame(frames, localIdx, el.reverse)
         }
       }
     }
     if (el.key) {
-      const keyVal = pickFrameValue(el.key, frameIdx, 'to')
+      const keyVal = pickFrameValue(el.key, localIdx, 'to')
       const frames = inputFrames.get(keyVal) ?? inputFrames.get('to')
       if (frames && frames.length > 0) {
-        return frames[frameIdx % frames.length]
+        return pickPossiblyReversedFrame(frames, localIdx, el.reverse)
       }
     }
     return null
+  }
+
+  const resolveCropForFrame = (crop: ImageElementTemplate['crop'], frameIdx: number): CropSpec => {
+    if (!crop) return null
+    if (isPerFrameCropList(crop)) {
+      return crop[frameIdx % crop.length] ?? null
+    }
+    return crop as CropSpec
+  }
+
+  const resolveCoordsForFrame = (
+    coords: ImageElementTemplate['coords'],
+    frameIdx: number,
+  ): ImageCoords | null | undefined => {
+    if (coords === undefined) return undefined
+    if (coords === null) return null
+    if (isPerFrameImageCoords(coords)) {
+      return coords[frameIdx % coords.length] ?? null
+    }
+    return coords as ImageCoords
+  }
+
+  const computeXYWHBox = (
+    xywh: XYWHCoords,
+    origW: number,
+    origH: number,
+    croppedW: number,
+    croppedH: number,
+    vw: number,
+    vh: number,
+  ): { x: number; y: number; w: number; h: number } => {
+    const origCtx: LengthContext = { vw, vh, cw: origW, ch: origH, vars }
+    const x = xywh.length >= 1 ? evaluateLength(xywh[0], { ...origCtx, basePercent: vw }, 0) : 0
+    const y = xywh.length >= 2 ? evaluateLength(xywh[1], { ...origCtx, basePercent: vh }, 0) : 0
+    if (xywh.length <= 2) {
+      return { x, y, w: croppedW, h: croppedH }
+    }
+    let w = Math.round(evaluateLength(xywh[2], { ...origCtx, basePercent: vw }, croppedW))
+    let h = xywh.length >= 4 ? Math.round(evaluateLength(xywh[3], { ...origCtx, basePercent: vh }, 0)) : 0
+    if (w === 0 && h === 0) {
+      return { x, y, w: 0, h: 0 }
+    }
+    if (w === 0 && h > 0) {
+      w = Math.max(1, Math.round(h * (croppedW / Math.max(1, croppedH))))
+    } else if (h === 0 && w > 0) {
+      h = Math.max(1, Math.round(w * (croppedH / Math.max(1, croppedW))))
+    }
+    if (w < 0 || h < 0) {
+      return { x, y, w: 0, h: 0 }
+    }
+    return { x, y, w, h }
   }
 
   const measureCanvas = createCanvas(1, 1)
@@ -407,13 +508,11 @@ export async function renderTemplate(
       ? el.coords[frameIdx % el.coords.length]
       : ((el.coords as TextCoords) ?? [0, 0])
 
-    const baseLenCtx: LengthContext = { vw: canvasW, vh: canvasH, cw: canvasW, ch: canvasH, vars }
-    const x = evaluateLength(tCoords[0] ?? 0, { ...baseLenCtx, basePercent: canvasW }, 0)
-    const y = evaluateLength(tCoords[1] ?? 0, { ...baseLenCtx, basePercent: canvasH }, 0)
+    const preLenCtx: LengthContext = { vw: canvasW, vh: canvasH, cw: canvasW, ch: canvasH, vars }
     const wrap = (pickFrameValue(el.wrap, frameIdx, 'none') as string).toLowerCase() as TextWrap
     const maxWidth =
       tCoords.length >= 3
-        ? evaluateLength(tCoords[2], { ...baseLenCtx, basePercent: canvasW }, 0)
+        ? evaluateLength(tCoords[2], { ...preLenCtx, basePercent: canvasW }, 0)
         : wrap !== 'none'
           ? 200
           : undefined
@@ -428,12 +527,35 @@ export async function renderTemplate(
     const maxSize = pickFrameValue(el.maxSize ?? el.max_size, frameIdx, 96)
     const style = (pickFrameValue(el.style, frameIdx, 'plain') as string).toLowerCase() as TextStyle
 
-    return { expanded, x, y, maxWidth, fontFamily, size, minSize, maxSize, wrap, style }
+    const layout = expanded
+      ? layoutTextElement(measureCtx, {
+          text: expanded,
+          maxWidth,
+          fontFamily,
+          fontFallbackChain: FONT_FALLBACK_CHAIN,
+          size,
+          minSize,
+          maxSize,
+          wrap,
+          style,
+        })
+      : { fontSize: Math.max(1, size), lines: [], lineHeight: 0, width: 0, height: 0 }
+
+    const textLenCtx: LengthContext = {
+      vw: canvasW,
+      vh: canvasH,
+      cw: layout.width,
+      ch: layout.height,
+      vars,
+    }
+    const x = evaluateLength(tCoords[0] ?? 0, { ...textLenCtx, basePercent: canvasW }, 0)
+    const y = evaluateLength(tCoords[1] ?? 0, { ...textLenCtx, basePercent: canvasH }, 0)
+
+    return { expanded, x, y, maxWidth, fontFamily, size, minSize, maxSize, wrap, style, layout }
   }
 
   for (const nodeIdx of evalOrder) {
     if (nodeIdx === -1) {
-      // Find first local src size if canvas width/height not specified
       if (template.canvas.width !== undefined) {
         canvasW = Math.max(
           1,
@@ -452,31 +574,51 @@ export async function renderTemplate(
       }
     } else {
       const el = template.elements[nodeIdx]
-      if (el.id && el.type === 'image') {
-        const f = resolveImageElementSource(el, 0)
+      if (el.type === 'image') {
+        const f = resolveImageElementSource(el, el.start ?? 0)
         if (f) {
-          vars[`${el.id}_width`] = f.width
-          vars[`${el.id}_height`] = f.height
+          const cropped = applyCropToFrame(f, resolveCropForFrame(el.crop, 0))
+          let sampleCoords = resolveCoordsForFrame(el.coords, 0)
+          if ((sampleCoords === null || (Array.isArray(sampleCoords) && sampleCoords.length === 0)) && isPerFrameImageCoords(el.coords)) {
+            sampleCoords = el.coords.find((c) => c !== null && (!Array.isArray(c) || c.length > 0)) ?? null
+          }
+          let elW = cropped.width
+          let elH = cropped.height
+          if (sampleCoords === undefined) {
+            elW = cropped.width
+            elH = cropped.height
+          } else if (sampleCoords === null || (Array.isArray(sampleCoords) && sampleCoords.length === 0)) {
+            elW = 0
+            elH = 0
+          } else if (isP4ACoords(sampleCoords)) {
+            const origCtx: LengthContext = { vw: canvasW, vh: canvasH, cw: cropped.width, ch: cropped.height, vars }
+            const pts = sampleCoords.slice(0, 4).map(([px, py]) => ({
+              x: evaluateLength(px, { ...origCtx, basePercent: canvasW }),
+              y: evaluateLength(py, { ...origCtx, basePercent: canvasH }),
+            }))
+            const xs = pts.map((p) => p.x)
+            const ys = pts.map((p) => p.y)
+            elW = Math.max(0, Math.round(Math.max(...xs) - Math.min(...xs)))
+            elH = Math.max(0, Math.round(Math.max(...ys) - Math.min(...ys)))
+          } else {
+            const box = computeXYWHBox(sampleCoords as XYWHCoords, f.width, f.height, cropped.width, cropped.height, canvasW, canvasH)
+            elW = box.w
+            elH = box.h
+          }
+          vars[`element_${nodeIdx}_width`] = elW
+          vars[`element_${nodeIdx}_height`] = elH
+          if (el.id) {
+            vars[`${el.id}_width`] = elW
+            vars[`${el.id}_height`] = elH
+          }
         }
-      } else if (el.id && el.type === 'text') {
+      } else if (el.type === 'text') {
         const p = resolveTextParams(el, 0)
-        if (!p.expanded) {
-          vars[`${el.id}_width`] = 0
-          vars[`${el.id}_height`] = 0
-        } else {
-          const layout = layoutTextElement(measureCtx, {
-            text: p.expanded,
-            maxWidth: p.maxWidth,
-            fontFamily: p.fontFamily,
-            fontFallbackChain: FONT_FALLBACK_CHAIN,
-            size: p.size,
-            minSize: p.minSize,
-            maxSize: p.maxSize,
-            wrap: p.wrap,
-            style: p.style,
-          })
-          vars[`${el.id}_width`] = layout.width
-          vars[`${el.id}_height`] = layout.height
+        vars[`element_${nodeIdx}_width`] = p.layout.width
+        vars[`element_${nodeIdx}_height`] = p.layout.height
+        if (el.id) {
+          vars[`${el.id}_width`] = p.layout.width
+          vars[`${el.id}_height`] = p.layout.height
         }
       }
     }
@@ -491,34 +633,79 @@ export async function renderTemplate(
   }
 
   // 5. Determine total frame count
-  let totalFrames = 1
-  if (template.type === 'gif') {
-    if (template.canvas.length !== undefined) {
-      totalFrames = Math.max(
-        1,
-        Math.round(evaluateLength(template.canvas.length, { vw: canvasW, vh: canvasH, cw: canvasW, ch: canvasH, vars }, 1)),
-      )
-    } else if (preloadedBgFrames.length > 0) {
-      totalFrames = preloadedBgFrames.length
-    } else {
-      let maxArr = 1
-      for (const el of template.elements) {
-        if (el.type === 'image') {
-          if (isPerFrameImageCoords(el.coords)) maxArr = Math.max(maxArr, el.coords.length)
-          if (el.src && typeof el.src === 'string') {
-            const abs = path.resolve(template.basePath, el.src)
-            const frames = localCache.get(abs)
-            if (frames && frames.length > 1) maxArr = Math.max(maxArr, frames.length)
+  const explicitCanvasLen =
+    template.canvas.length !== undefined
+      ? Math.max(
+          1,
+          Math.round(
+            evaluateLength(template.canvas.length, { vw: canvasW, vh: canvasH, cw: canvasW, ch: canvasH, vars }, 1),
+          ),
+        )
+      : undefined
+
+  let inferredMaxFrames = Math.max(
+    1,
+    preloadedBgFrames.length,
+    Array.isArray(template.delay) ? template.delay.length : 1,
+  )
+
+  for (const el of template.elements) {
+    const start = el.start ?? 0
+    if (el.end !== undefined && el.end >= 0) {
+      inferredMaxFrames = Math.max(inferredMaxFrames, el.end + 1)
+    }
+    if (el.type === 'image') {
+      let elLen = 1
+      if (isPerFrameImageCoords(el.coords)) elLen = Math.max(elLen, el.coords.length)
+      if (Array.isArray(el.opacity)) elLen = Math.max(elLen, el.opacity.length)
+      if (Array.isArray(el.angle)) elLen = Math.max(elLen, el.angle.length)
+      if (isPerFrameCropList(el.crop)) elLen = Math.max(elLen, el.crop.length)
+      if (Array.isArray(el.filter) && el.filter.length > 0) {
+        if (Array.isArray(el.filter[0])) {
+          elLen = Math.max(elLen, el.filter.length)
+        } else {
+          for (const fl of el.filter) {
+            if (fl && typeof fl === 'object') {
+              for (const val of Object.values(fl)) {
+                if (Array.isArray(val)) elLen = Math.max(elLen, val.length)
+              }
+            }
           }
         }
       }
-      if (maxArr === 1) {
-        for (const frames of inputFrames.values()) {
-          if (frames.length > maxArr) maxArr = frames.length
+      if (el.src) {
+        const srcs = Array.isArray(el.src) ? el.src : [el.src]
+        elLen = Math.max(elLen, srcs.length)
+        for (const s of srcs) {
+          const frames = localCache.get(path.resolve(template.basePath, s))
+          if (frames && frames.length > 1) elLen = Math.max(elLen, frames.length)
         }
       }
-      totalFrames = maxArr
+      if (el.key && (el.end === undefined || el.end < 0)) {
+        const keys = Array.isArray(el.key) ? el.key : [el.key]
+        for (const k of keys) {
+          const frames = inputFrames.get(k) ?? inputFrames.get('to')
+          if (frames && frames.length > 1) elLen = Math.max(elLen, frames.length)
+        }
+      }
+      if (elLen > 1) {
+        inferredMaxFrames = Math.max(inferredMaxFrames, start + elLen)
+      }
+    } else if (el.type === 'text') {
+      let elLen = 1
+      if (Array.isArray(el.text)) elLen = Math.max(elLen, el.text.length)
+      if (isPerFrameTextCoords(el.coords)) elLen = Math.max(elLen, el.coords.length)
+      if (elLen > 1) {
+        inferredMaxFrames = Math.max(inferredMaxFrames, start + elLen)
+      }
     }
+  }
+
+  let totalFrames = 1
+  if (explicitCanvasLen !== undefined && explicitCanvasLen > 1) {
+    totalFrames = explicitCanvasLen
+  } else if (template.type === 'gif' || inferredMaxFrames > 1) {
+    totalFrames = inferredMaxFrames
   }
 
   // 6. Render each frame
@@ -543,30 +730,34 @@ export async function renderTemplate(
     }
 
     for (const el of template.elements) {
-      const start = (el as { start?: number }).start ?? 0
-      const rawEnd = (el as { end?: number }).end
+      const start = el.start ?? 0
+      const rawEnd = el.end
       const end = rawEnd === undefined ? totalFrames - 1 : rawEnd < 0 ? totalFrames + rawEnd : rawEnd
       if (effectiveIdx < start || effectiveIdx > end) continue
+      const localFrameIdx = effectiveIdx - start
 
       if (el.type === 'background') {
         if (preloadedBgFrames.length > 0) {
-          const bgFrame = preloadedBgFrames[effectiveIdx % preloadedBgFrames.length]
+          const bgFrame = preloadedBgFrames[localFrameIdx % preloadedBgFrames.length]
           ctx.drawImage(frameToCanvas(bgFrame), 0, 0, canvasW, canvasH)
         }
         continue
       }
 
       if (el.type === 'image') {
+        const frameCoords = resolveCoordsForFrame(el.coords, effectiveIdx)
+        if (frameCoords === null || (Array.isArray(frameCoords) && frameCoords.length === 0)) {
+          continue
+        }
+
         const srcFrame = resolveImageElementSource(el, effectiveIdx)
         if (!srcFrame) continue
 
         // Crop
-        const cropSpec = Array.isArray(el.crop) && el.crop.length > 0 && (Array.isArray(el.crop[0]) || typeof el.crop[0] === 'object')
-          ? (el.crop[effectiveIdx % el.crop.length] as CropSpec)
-          : (el.crop as CropSpec)
+        const cropSpec = resolveCropForFrame(el.crop, localFrameIdx)
         const cropped = applyCropToFrame(srcFrame, cropSpec)
 
-        const baseLenCtx: LengthContext = {
+        const croppedLenCtx: LengthContext = {
           vw: canvasW,
           vh: canvasH,
           cw: cropped.width,
@@ -574,84 +765,86 @@ export async function renderTemplate(
           vars,
         }
 
-        // Coords
-        let frameCoords: ImageCoords = []
-        if (el.coords) {
-          if (isPerFrameImageCoords(el.coords)) {
-            frameCoords = el.coords[effectiveIdx % el.coords.length]
-          } else {
-            frameCoords = el.coords as ImageCoords
-          }
-        }
-
-        const fit = pickFrameValue(el.fit, effectiveIdx, 'fill')
-        const pos = pickFrameValue(el.position as OffsetSpec | OffsetSpec[] | undefined, effectiveIdx, undefined)
+        const fit = pickFrameValue(el.fit, localFrameIdx, 'fill')
+        const pos = pickFrameValue(el.position as OffsetSpec | OffsetSpec[] | undefined, localFrameIdx, undefined)
         const borderRad = pickFrameValue(
           (el.borderRadius ?? el.border_radius) as LengthValue | LengthValue[] | undefined,
-          effectiveIdx,
+          localFrameIdx,
           undefined,
         )
-        const opacity = pickFrameValue(el.opacity, effectiveIdx, 1)
-        const staticAngle = pickFrameValue(el.angle, effectiveIdx, 0)
+        const opacity = pickFrameValue(el.opacity, localFrameIdx, 1)
+        const staticAngle = pickFrameValue(el.angle, localFrameIdx, 0)
         const rotAngle = computeRotateAngle(el.rotate, effectiveIdx, totalFrames)
         const totalAngle = staticAngle + rotAngle
 
         const filtersForFrame = (() => {
           if (!el.filter || el.filter.length === 0) return []
           if (Array.isArray(el.filter[0])) {
-            return (el.filter as (typeof el.filter)[number][])[effectiveIdx % el.filter.length] as unknown as typeof el.filter
+            return (el.filter as (typeof el.filter)[number][])[localFrameIdx % el.filter.length] as unknown as typeof el.filter
           }
           return el.filter
         })()
 
-        if (isP4ACoords(frameCoords)) {
+        const getFilterImage = (k: string) => {
+          const inFrames = inputFrames.get(k)
+          if (inFrames && inFrames.length > 0) {
+            return inFrames[localFrameIdx % inFrames.length]
+          }
+          const localFrames = localCache.get(path.resolve(template.basePath, k))
+          if (localFrames && localFrames.length > 0) {
+            return localFrames[localFrameIdx % localFrames.length]
+          }
+          return null
+        }
+
+        if (frameCoords !== undefined && isP4ACoords(frameCoords)) {
           // 5-point perspective deformation
-          const fitted = fitImageIntoBox(cropped, cropped.width, cropped.height, fit, pos, baseLenCtx)
+          const fitted = fitImageIntoBox(cropped, cropped.width, cropped.height, fit, pos, croppedLenCtx)
           const rounded = applyBorderRadius(fitted, borderRad)
           const filteredData = filtersForFrame.length
             ? applyFilterPipeline(rounded.data, rounded.width, rounded.height, filtersForFrame as never, {
-                frameIndex: effectiveIdx,
+                frameIndex: localFrameIdx,
                 totalFrames,
-                getImage: (k) => {
-                  const f = inputFrames.get(k)
-                  return f?.[effectiveIdx % f.length] ?? null
-                },
+                getImage: getFilterImage,
               })
             : rounded.data
 
           const pts5: Point2D[] = frameCoords.map(([px, py]) => ({
-            x: evaluateLength(px, { ...baseLenCtx, basePercent: canvasW }),
-            y: evaluateLength(py, { ...baseLenCtx, basePercent: canvasH }),
+            x: evaluateLength(px, { ...croppedLenCtx, basePercent: canvasW }),
+            y: evaluateLength(py, { ...croppedLenCtx, basePercent: canvasH }),
           }))
           const { quad, anchor } = toAbsoluteDeformCoords(pts5)
           const deformed = deformImageRGBA(filteredData, rounded.width, rounded.height, quad)
 
           ctx.save()
           ctx.globalAlpha = Math.max(0, Math.min(1, opacity))
-          ctx.drawImage(
-            frameToCanvas({ ...deformed, delayMs: srcFrame.delayMs }),
-            anchor.x,
-            anchor.y,
-          )
+          if (totalAngle !== 0) {
+            const originSpec = pickFrameValue(el.origin as OffsetSpec | OffsetSpec[] | undefined, localFrameIdx, 'center center')
+            const [ox, oy] = parseOffsetSpec(originSpec, { ...croppedLenCtx, cw: deformed.width, ch: deformed.height }, 0.5, 0.5)
+            ctx.translate(anchor.x + ox, anchor.y + oy)
+            ctx.rotate((totalAngle * Math.PI) / 180)
+            ctx.drawImage(frameToCanvas({ ...deformed, delayMs: srcFrame.delayMs }), -ox, -oy)
+          } else {
+            ctx.drawImage(
+              frameToCanvas({ ...deformed, delayMs: srcFrame.delayMs }),
+              anchor.x,
+              anchor.y,
+            )
+          }
           ctx.restore()
         } else {
-          // XYWH or Empty
-          const xywh = frameCoords as XYWHCoords
-          const x = xywh.length >= 1 ? evaluateLength(xywh[0], { ...baseLenCtx, basePercent: canvasW }, 0) : 0
-          const y = xywh.length >= 2 ? evaluateLength(xywh[1], { ...baseLenCtx, basePercent: canvasH }, 0) : 0
-          const w = xywh.length >= 3 ? evaluateLength(xywh[2], { ...baseLenCtx, basePercent: canvasW }, cropped.width) : cropped.width
-          const h = xywh.length >= 4 ? evaluateLength(xywh[3], { ...baseLenCtx, basePercent: canvasH }, cropped.height) : cropped.height
+          // XYWH (or undefined coords -> default full cropped size at 0,0)
+          const xywh: XYWHCoords = (frameCoords as XYWHCoords | undefined) ?? [0, 0]
+          const { x, y, w, h } = computeXYWHBox(xywh, srcFrame.width, srcFrame.height, cropped.width, cropped.height, canvasW, canvasH)
+          if (w <= 0 || h <= 0) continue
 
-          const fitted = fitImageIntoBox(cropped, w, h, fit, pos, baseLenCtx)
+          const fitted = fitImageIntoBox(cropped, w, h, fit, pos, croppedLenCtx)
           const rounded = applyBorderRadius(fitted, borderRad)
           const filteredData = filtersForFrame.length
             ? applyFilterPipeline(rounded.data, rounded.width, rounded.height, filtersForFrame as never, {
-                frameIndex: effectiveIdx,
+                frameIndex: localFrameIdx,
                 totalFrames,
-                getImage: (k) => {
-                  const f = inputFrames.get(k)
-                  return f?.[effectiveIdx % f.length] ?? null
-                },
+                getImage: getFilterImage,
               })
             : rounded.data
 
@@ -665,8 +858,8 @@ export async function renderTemplate(
           ctx.save()
           ctx.globalAlpha = Math.max(0, Math.min(1, opacity))
           if (totalAngle !== 0) {
-            const originSpec = pickFrameValue(el.origin as OffsetSpec | OffsetSpec[] | undefined, effectiveIdx, 'center center')
-            const [ox, oy] = parseOffsetSpec(originSpec, { ...baseLenCtx, cw: w, ch: h }, 0.5, 0.5)
+            const originSpec = pickFrameValue(el.origin as OffsetSpec | OffsetSpec[] | undefined, localFrameIdx, 'center center')
+            const [ox, oy] = parseOffsetSpec(originSpec, { ...croppedLenCtx, cw: w, ch: h }, 0.5, 0.5)
             ctx.translate(x + ox, y + oy)
             ctx.rotate((totalAngle * Math.PI) / 180)
             ctx.drawImage(frameToCanvas(finalFrame), -ox, -oy)
@@ -679,28 +872,17 @@ export async function renderTemplate(
       }
 
       if (el.type === 'text') {
-        const p = resolveTextParams(el, effectiveIdx)
+        const p = resolveTextParams(el, localFrameIdx)
         if (!p.expanded) continue
 
-        const angle = pickFrameValue(el.angle, effectiveIdx, 0)
+        const angle = pickFrameValue(el.angle, localFrameIdx, 0)
         let originX = 0
         let originY = 0
         if (angle !== 0 && el.origin !== undefined) {
-          const layout = layoutTextElement(measureCtx, {
-            text: p.expanded,
-            maxWidth: p.maxWidth,
-            fontFamily: p.fontFamily,
-            fontFallbackChain: FONT_FALLBACK_CHAIN,
-            size: p.size,
-            minSize: p.minSize,
-            maxSize: p.maxSize,
-            wrap: p.wrap,
-            style: p.style,
-          })
-          const originSpec = pickFrameValue(el.origin as OffsetSpec | OffsetSpec[] | undefined, effectiveIdx, 'left top')
+          const originSpec = pickFrameValue(el.origin as OffsetSpec | OffsetSpec[] | undefined, localFrameIdx, 'left top')
           const [ox, oy] = parseOffsetSpec(
             originSpec,
-            { vw: canvasW, vh: canvasH, cw: layout.width, ch: layout.height, vars },
+            { vw: canvasW, vh: canvasH, cw: p.layout.width, ch: p.layout.height, vars },
             0,
             0,
           )
@@ -718,17 +900,17 @@ export async function renderTemplate(
           size: p.size,
           minSize: p.minSize,
           maxSize: p.maxSize,
-          color: pickFrameValue(el.color, effectiveIdx, '#191919'),
-          strokeColor: pickFrameValue(el.strokeColor ?? el.stroke_color, effectiveIdx, '#ffffff'),
-          strokeSize: pickFrameValue(el.strokeSize ?? el.stroke_size, effectiveIdx, 0),
-          align: pickFrameValue(el.align, effectiveIdx, 'left') as TextAlign,
-          baseline: pickFrameValue(el.baseline, effectiveIdx, 'top') as TextBaseline,
+          color: pickFrameValue(el.color, localFrameIdx, '#191919'),
+          strokeColor: pickFrameValue(el.strokeColor ?? el.stroke_color, localFrameIdx, '#ffffff'),
+          strokeSize: pickFrameValue(el.strokeSize ?? el.stroke_size, localFrameIdx, 0),
+          align: pickFrameValue(el.align, localFrameIdx, 'left') as TextAlign,
+          baseline: pickFrameValue(el.baseline, localFrameIdx, 'top') as TextBaseline,
           wrap: p.wrap,
           style: p.style,
           angle,
           originX,
           originY,
-          opacity: pickFrameValue(el.opacity, effectiveIdx, 1),
+          opacity: pickFrameValue(el.opacity, localFrameIdx, 1),
         })
       }
     }
@@ -747,7 +929,7 @@ export async function renderTemplate(
   }
 
   // 7. Encode output
-  if (template.type === 'gif' && renderedFrames.length > 0) {
+  if ((template.type === 'gif' || renderedFrames.length > 1) && renderedFrames.length > 0) {
     const encoded = encodeGifFrames(renderedFrames, {
       quality: input.gifQuality,
       maxSize: input.gifMaxSize,

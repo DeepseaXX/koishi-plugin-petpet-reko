@@ -16,8 +16,10 @@ export class FontManager {
     let count = 0
     const baseName = path.basename(abs, ext)
     const familyBase = baseName.replace(/[-_](Regular|Bold|Italic|Medium|Light|Heavy|Semibold)$/i, '')
+    const spaceName = baseName.replace(/[-_]+/g, ' ').trim()
+    const spaceFamilyBase = familyBase.replace(/[-_]+/g, ' ').trim()
 
-    const names = new Set<string>([baseName, familyBase, ...aliases].filter(Boolean))
+    const names = new Set<string>([baseName, familyBase, spaceName, spaceFamilyBase, ...aliases].filter(Boolean))
     for (const name of names) {
       if (GlobalFonts.registerFromPath(abs, name)) {
         count++

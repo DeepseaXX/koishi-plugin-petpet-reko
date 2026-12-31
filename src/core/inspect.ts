@@ -51,25 +51,36 @@ export function inspectTemplateRequirements(template: PetpetTemplate): TemplateR
   let maxTextIndex = -1
   let acceptsRawText = false
 
+  const recordImageKey = (rawKey: unknown) => {
+    const key = String(rawKey ?? '').trim().toLowerCase()
+    if (!key || key === 'unknown') return
+    if (key === 'from') {
+      usesSenderAvatar = true
+    } else if (key === 'bot') {
+      usesBotAvatar = true
+    } else if (key === 'group') {
+      usesGroupAvatar = true
+    } else if (key === 'to') {
+      maxImageIndex = Math.max(maxImageIndex, 0)
+    } else if (/^\d+$/.test(key)) {
+      const idx = Number.parseInt(key, 10)
+      if (Number.isFinite(idx) && idx >= 0) {
+        maxImageIndex = Math.max(maxImageIndex, idx)
+      }
+    }
+  }
+
   for (const el of template.elements) {
     if (el.type === 'image') {
       const keys = Array.isArray(el.key) ? el.key : el.key ? [el.key] : []
       for (const rawKey of keys) {
-        const key = String(rawKey).trim().toLowerCase()
-        if (!key) continue
-        if (key === 'from') {
-          usesSenderAvatar = true
-        } else if (key === 'bot') {
-          usesBotAvatar = true
-        } else if (key === 'group') {
-          usesGroupAvatar = true
-        } else if (key === 'to') {
-          maxImageIndex = Math.max(maxImageIndex, 0)
-        } else if (/^\d+$/.test(key)) {
-          const idx = Number.parseInt(key, 10)
-          if (Number.isFinite(idx) && idx >= 0) {
-            maxImageIndex = Math.max(maxImageIndex, idx)
-          }
+        recordImageKey(rawKey)
+      }
+      const flatFilters = Array.isArray(el.filter) ? el.filter.flat() : []
+      for (const fl of flatFilters) {
+        if (fl && typeof fl === 'object' && String(fl.type ?? '').toLowerCase() === 'mirage' && fl.key) {
+          const mKeys = Array.isArray(fl.key) ? fl.key : [fl.key]
+          for (const mk of mKeys) recordImageKey(mk)
         }
       }
     } else if (el.type === 'text') {

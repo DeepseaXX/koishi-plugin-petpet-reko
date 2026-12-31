@@ -77,65 +77,89 @@ export function registerPetpetHandlers(
     if (botBuf) images.bot = botBuf
     if (groupBuf) images.group = groupBuf
 
-    texts.from = await resolver.resolveUserName(session, senderId, session.author?.nick || session.author?.name)
-    texts.bot = await resolver.resolveUserName(session, botId, session.bot.user?.nick || session.bot.user?.name)
+    const senderName = await resolver.resolveUserName(session, senderId, session.author?.nick || session.author?.name)
+    const botName = await resolver.resolveUserName(session, botId, session.bot.user?.nick || session.bot.user?.name)
+    texts.from = senderName
+    texts.bot = botName
     texts.group = ''
 
-    // Resolve target images ('to', '0', '1', ...)
+    // Resolve explicit target images ('to', 'from' when >=2 targets, '0', '1', ...)
     const allImageUrls = [...opts.imageUrls, ...opts.quoteImageUrls]
-    const targetBuffers: Buffer[] = []
+    const resolvedTargets: { buf: Buffer; name?: string }[] = []
 
     if (allImageUrls.length > 0 && chCfg.imageEnabled) {
-      for (const u of allImageUrls.slice(0, 4)) {
+      const quoteName =
+        opts.atTargets.length === 0 && opts.quoteImageUrls.length > 0 && opts.quoteAuthorId
+          ? await resolver.resolveUserName(session, opts.quoteAuthorId, opts.quoteAuthorName)
+          : undefined
+
+      for (let i = 0; i < Math.min(allImageUrls.length, 4); i++) {
+        const u = allImageUrls[i]
         const buf = await resolver.downloadImage(u).catch((err) => {
           ctx.logger('petpet-reko').warn('Failed to download target image (%s): %s', u.slice(0, 120), (err as Error).message)
           return undefined
         })
-        if (buf) targetBuffers.push(buf)
-      }
-    }
-
-    if (targetBuffers.length > 0 && opts.atTargets.length === 0 && opts.quoteImageUrls.length > 0 && opts.quoteAuthorId) {
-      texts.to = await resolver.resolveUserName(session, opts.quoteAuthorId, opts.quoteAuthorName)
-    }
-
-    if (targetBuffers.length === 0 && opts.atTargets.length > 0 && chCfg.atEnabled) {
-      for (const t of opts.atTargets.slice(0, 4)) {
-        const url = await resolver.resolveUserAvatarUrl(session, t.id)
-        if (url) {
-          const buf = await resolver.downloadImage(url).catch(() => undefined)
-          if (buf) targetBuffers.push(buf)
+        if (buf) {
+          resolvedTargets.push({ buf, name: i === 0 ? quoteName : undefined })
         }
       }
-      const firstTarget = opts.atTargets[0]
-      if (firstTarget) {
-        texts.to = await resolver.resolveUserName(session, firstTarget.id, firstTarget.name)
+    }
+
+    if (resolvedTargets.length === 0 && opts.atTargets.length > 0 && chCfg.atEnabled) {
+      for (const t of opts.atTargets.slice(0, 4)) {
+        const [url, name] = await Promise.all([
+          resolver.resolveUserAvatarUrl(session, t.id),
+          resolver.resolveUserName(session, t.id, t.name),
+        ])
+        if (url) {
+          const buf = await resolver.downloadImage(url).catch(() => undefined)
+          if (buf) resolvedTargets.push({ buf, name })
+        }
       }
     }
 
     if (
-      targetBuffers.length === 0 &&
+      resolvedTargets.length === 0 &&
       config.quotePlainTextAsTarget &&
       opts.quoteAuthorId
     ) {
-      const url = await resolver.resolveUserAvatarUrl(session, opts.quoteAuthorId)
+      const [url, name] = await Promise.all([
+        resolver.resolveUserAvatarUrl(session, opts.quoteAuthorId),
+        resolver.resolveUserName(session, opts.quoteAuthorId, opts.quoteAuthorName),
+      ])
       if (url) {
         const buf = await resolver.downloadImage(url).catch(() => undefined)
-        if (buf) targetBuffers.push(buf)
+        if (buf) resolvedTargets.push({ buf, name })
       }
-      texts.to = await resolver.resolveUserName(session, opts.quoteAuthorId, opts.quoteAuthorName)
     }
 
-    // Default target: sender's own avatar if nothing else specified
-    if (targetBuffers.length === 0) {
-      if (fromBuf) targetBuffers.push(fromBuf)
-      if (!texts.to) texts.to = texts.from
+    if (resolvedTargets.length >= 2) {
+      const fromTarget = resolvedTargets[resolvedTargets.length - 2]
+      const toTarget = resolvedTargets[resolvedTargets.length - 1]
+      images.from = fromTarget.buf
+      images.to = toTarget.buf
+      if (fromTarget.name) texts.from = fromTarget.name
+      texts.to = toTarget.name || senderName
+      resolvedTargets.forEach((t, i) => {
+        images[String(i)] = t.buf
+      })
+    } else if (resolvedTargets.length === 1) {
+      const toTarget = resolvedTargets[0]
+      images.to = toTarget.buf
+      images['0'] = toTarget.buf
+      texts.to = toTarget.name || senderName
+    } else {
+      // No explicit target: bot interacts with sender (fallback to sender if bot avatar unavailable)
+      if (botBuf) {
+        images.from = botBuf
+        texts.from = botName || senderName
+      }
+      if (fromBuf) {
+        images.to = fromBuf
+        images['0'] = fromBuf
+      }
+      texts.to = senderName
     }
-
-    if (targetBuffers[0]) images.to = targetBuffers[0]
-    targetBuffers.forEach((b, i) => {
-      images[String(i)] = b
-    })
 
     // Map extra text tokens: 0, 1, 2... and raw
     opts.extraTokens.forEach((tok, idx) => {

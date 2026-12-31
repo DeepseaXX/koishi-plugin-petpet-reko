@@ -330,7 +330,7 @@ export function loadTemplateFromDir(id: string, dirPath: string): PetpetTemplate
       canvas: raw.canvas ?? {},
       delay: raw.delay ?? 65,
       loop: raw.loop,
-      reverse: raw.reverse,
+      reverse: raw.reverse ?? raw.canvas?.reverse,
     }
   }
   const oldPath = path.join(dirPath, 'data.json')

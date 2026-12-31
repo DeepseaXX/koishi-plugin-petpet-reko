@@ -216,23 +216,36 @@ function applyBulge(
   cxRatio: number,
   cyRatio: number,
 ): Uint8ClampedArray {
+  if (strength === 0) return new Uint8ClampedArray(data)
   const out = new Uint8ClampedArray(data.length)
   const cx = w * cxRatio
   const cy = h * cyRatio
-  const rMax = radius > 0 ? radius : Math.min(w, h) * 0.5
+  const defaultR = Math.min(cx, cy) > 0 ? Math.min(cx, cy) : Math.min(w, h) * 0.5
+  const rMax = radius > 0 ? radius : defaultR
+  const rSq = rMax * rMax
+  const isBulge = strength > 0
+  const invBulge = isBulge ? 1 / strength : 0
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const dx = x - cx
       const dy = y - cy
-      const dist = Math.hypot(dx, dy)
+      const distSq = dx * dx + dy * dy
       let sx = x
       let sy = y
-      if (dist < rMax && dist > 0) {
-        const rn = dist / rMax
-        const factor = Math.pow(rn, strength)
-        sx = cx + dx * factor
-        sy = cy + dy * factor
+      if (distSq < rSq && distSq > 0 && rMax > 0) {
+        if (isBulge) {
+          const dist = Math.sqrt(distSq)
+          const alpha = 1 - dist / rMax
+          const distortion = Math.pow(alpha, invBulge) * dist
+          sx = x - distortion * (dx / dist)
+          sy = y - distortion * (dy / dist)
+        } else {
+          const d = Math.sqrt(distSq / rSq)
+          const t = Math.pow(Math.sin(Math.PI * 0.5 * d), strength)
+          sx = cx + dx * t
+          sy = cy + dy * t
+        }
       }
       const [r, g, b, a] = sampleBilinear(data, w, h, sx, sy)
       const di = (y * w + x) * 4
@@ -252,13 +265,28 @@ function applySwim(
   amount: number,
   scale: number,
   time: number,
+  stretch = 1,
+  angle = 0,
+  turbulence = 1,
 ): Uint8ClampedArray {
   const out = new Uint8ClampedArray(data.length)
   const s = scale <= 0 ? 32 : scale
+  const st = stretch <= 0 ? 1 : stretch
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  const turb = Math.max(0.1, turbulence)
+  const extraOctave = Math.max(0, Math.min(2, turb - 1))
+
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      const nx = Math.sin((y / s) + time) * Math.cos((x / s) * 0.5 + time)
-      const ny = Math.cos((x / s) + time) * Math.sin((y / s) * 0.5 - time)
+      const u = (cos * x + sin * y) / (s * st)
+      const v = (-sin * x + cos * y) / s
+      let nx = Math.sin(v + time) * Math.cos(u * 0.5 + time)
+      let ny = Math.cos(u + time) * Math.sin(v * 0.5 - time)
+      if (extraOctave > 0) {
+        nx += 0.5 * extraOctave * Math.sin(v * 2.1 + time * 1.7) * Math.cos(u * 1.3 - time)
+        ny += 0.5 * extraOctave * Math.cos(u * 2.1 - time * 1.7) * Math.sin(v * 1.3 + time)
+      }
       const [r, g, b, a] = sampleBilinear(data, w, h, x + nx * amount, y + ny * amount)
       const di = (y * w + x) * 4
       out[di] = r
@@ -276,16 +304,33 @@ function applySwingTwist(
   h: number,
   frameIndex: number,
   indexOffset: number,
+  maxAngle = 0.5,
+  amplitudeFactor = 0.5,
+  omega = (2 * Math.PI) / 5,
+  decay = 0.1,
 ): Uint8ClampedArray {
   const out = new Uint8ClampedArray(data.length)
-  const t = Math.max(0, frameIndex + indexOffset)
-  const amp = Math.max(0, 12 * Math.exp(-t * 0.12))
-  const freq = 0.8
+  const t = frameIndex + indexOffset
+  const damping = Math.min(1.5, Math.exp(-decay * t))
+  const wave = Math.sin(omega * t) * damping
+  const globalOffset = w * amplitudeFactor * wave
+  const globalAngle = maxAngle * wave
+  const cx = w * 0.5
+  const cy = h * 0.5
+
   for (let y = 0; y < h; y++) {
-    const ratio = (h - y) / Math.max(1, h)
-    const shift = Math.sin(t * freq + ratio * Math.PI * 1.5) * amp * (1 - ratio * 0.4)
+    const factor = 1 - y / Math.max(1, h)
+    const offset = globalOffset * factor
+    const angle = globalAngle * factor
+    const cos = Math.cos(-angle)
+    const sin = Math.sin(-angle)
+    const dy = y - cy
+
     for (let x = 0; x < w; x++) {
-      const [r, g, b, a] = sampleBilinear(data, w, h, x + shift, y)
+      const dx = x - cx
+      const sx = cx + dx * cos - dy * sin - offset
+      const sy = cy + dx * sin + dy * cos
+      const [r, g, b, a] = sampleBilinear(data, w, h, sx, sy)
       const di = (y * w + x) * 4
       out[di] = r
       out[di + 1] = g
@@ -298,10 +343,12 @@ function applySwingTwist(
 
 function applyContrast(data: Uint8ClampedArray, contrast: number, brightness: number): Uint8ClampedArray {
   const out = new Uint8ClampedArray(data)
+  const cFactor = contrast + 1
+  const bFactor = brightness + 1
   for (let i = 0; i < out.length; i += 4) {
     for (let c = 0; c < 3; c++) {
-      const v = (out[i + c] - 128) * contrast + 128 + brightness * 255
-      out[i + c] = clampByte(v)
+      const v = ((out[i + c] / 255 - 0.5) * cFactor + 0.5) * bFactor * 255
+      out[i + c] = clampByte(Math.round(v))
     }
   }
   return out
@@ -346,7 +393,7 @@ function applyHSB(data: Uint8ClampedArray, hFactor: number, sFactor: number, bFa
   const out = new Uint8ClampedArray(data)
   for (let i = 0; i < out.length; i += 4) {
     const [h, s, v] = rgbToHsv(out[i], out[i + 1], out[i + 2])
-    const nh = (h + hFactor + 1) % 1
+    const nh = (((h + hFactor) % 1) + 1) % 1
     const ns = Math.max(0, Math.min(1, s + sFactor))
     const nv = Math.max(0, Math.min(1, v + bFactor))
     const [r, g, b] = hsvToRgb(nh, ns, nv)
@@ -357,54 +404,77 @@ function applyHSB(data: Uint8ClampedArray, hFactor: number, sFactor: number, bFa
   return out
 }
 
-function applyOil(data: Uint8ClampedArray, w: number, h: number, range = 3, levels = 20): Uint8ClampedArray {
+function applyOil(
+  data: Uint8ClampedArray,
+  w: number,
+  h: number,
+  range = 12,
+  levels = 8,
+  skip = 4,
+): Uint8ClampedArray {
   const out = new Uint8ClampedArray(data.length)
-  const r = Math.max(1, Math.min(6, Math.round(range)))
-  const lvl = Math.max(4, Math.min(64, Math.round(levels)))
-  const intensityCount = new Int32Array(lvl)
-  const sumR = new Int32Array(lvl)
-  const sumG = new Int32Array(lvl)
-  const sumB = new Int32Array(lvl)
+  const r = Math.max(1, Math.min(24, Math.round(range)))
+  const step = Math.max(1, Math.min(r, Math.round(skip)))
+  const lvl = Math.max(2, Math.min(64, Math.round(levels)))
+  const rHist = new Int32Array(lvl)
+  const gHist = new Int32Array(lvl)
+  const bHist = new Int32Array(lvl)
+  const rSum = new Int32Array(lvl)
+  const gSum = new Int32Array(lvl)
+  const bSum = new Int32Array(lvl)
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      intensityCount.fill(0)
-      sumR.fill(0)
-      sumG.fill(0)
-      sumB.fill(0)
+      rHist.fill(0)
+      gHist.fill(0)
+      bHist.fill(0)
+      rSum.fill(0)
+      gSum.fill(0)
+      bSum.fill(0)
 
-      for (let ky = -r; ky <= r; ky++) {
-        const py = Math.max(0, Math.min(h - 1, y + ky))
-        for (let kx = -r; kx <= r; kx++) {
-          const px = Math.max(0, Math.min(w - 1, x + kx))
-          const idx = (py * w + px) * 4
-          const curI = Math.min(
-            lvl - 1,
-            (((data[idx] + data[idx + 1] + data[idx + 2]) / 3) * lvl / 256) | 0,
-          )
-          intensityCount[curI]++
-          sumR[curI] += data[idx]
-          sumG[curI] += data[idx + 1]
-          sumB[curI] += data[idx + 2]
+      for (let ky = -r; ky <= r; ky += step) {
+        const py = y + ky
+        if (py < 0 || py >= h) continue
+        const rowOff = py * w
+        for (let kx = -r; kx <= r; kx += step) {
+          const px = x + kx
+          if (px < 0 || px >= w) continue
+          const idx = (rowOff + px) * 4
+          const rv = data[idx]
+          const gv = data[idx + 1]
+          const bv = data[idx + 2]
+          const ri = (rv * lvl) >> 8
+          const gi = (gv * lvl) >> 8
+          const bi = (bv * lvl) >> 8
+          rHist[ri]++
+          gHist[gi]++
+          bHist[bi]++
+          rSum[ri] += rv
+          gSum[gi] += gv
+          bSum[bi] += bv
         }
       }
 
-      let maxIdx = 0
+      let maxR = 0
+      let maxG = 0
+      let maxB = 0
       for (let i = 1; i < lvl; i++) {
-        if (intensityCount[i] > intensityCount[maxIdx]) maxIdx = i
+        if (rHist[i] > rHist[maxR]) maxR = i
+        if (gHist[i] > gHist[maxG]) maxG = i
+        if (bHist[i] > bHist[maxB]) maxB = i
       }
-      const cnt = Math.max(1, intensityCount[maxIdx])
       const di = (y * w + x) * 4
-      out[di] = (sumR[maxIdx] / cnt) | 0
-      out[di + 1] = (sumG[maxIdx] / cnt) | 0
-      out[di + 2] = (sumB[maxIdx] / cnt) | 0
+      out[di] = rHist[maxR] > 0 ? (rSum[maxR] / rHist[maxR]) | 0 : data[di]
+      out[di + 1] = gHist[maxG] > 0 ? (gSum[maxG] / gHist[maxG]) | 0 : data[di + 1]
+      out[di + 2] = bHist[maxB] > 0 ? (bSum[maxB] / bHist[maxB]) | 0 : data[di + 2]
       out[di + 3] = data[di + 3]
     }
   }
   return out
 }
 
-function applyNoise(data: Uint8ClampedArray, amount = 25): Uint8ClampedArray {
+function applyNoise(data: Uint8ClampedArray, rawAmount = 0.25): Uint8ClampedArray {
+  const amount = Math.abs(rawAmount) <= 1 ? rawAmount * 100 : rawAmount
   const out = new Uint8ClampedArray(data)
   for (let i = 0; i < out.length; i += 4) {
     const n = (Math.random() - 0.5) * 2 * amount
@@ -440,20 +510,26 @@ function applyDenoise(data: Uint8ClampedArray, w: number, h: number): Uint8Clamp
   return out
 }
 
-function applyHalftone(data: Uint8ClampedArray, w: number, h: number, dotSize = 6): Uint8ClampedArray {
+function applyHalftone(data: Uint8ClampedArray, w: number, h: number, dotSize = 6, angle = 0): Uint8ClampedArray {
   const out = new Uint8ClampedArray(data.length)
   const step = Math.max(2, Math.round(dotSize))
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      const bx = Math.floor(x / step) * step + step * 0.5
-      const by = Math.floor(y / step) * step + step * 0.5
-      const sx = Math.min(w - 1, bx | 0)
-      const sy = Math.min(h - 1, by | 0)
+      const rx = cos * x + sin * y
+      const ry = -sin * x + cos * y
+      const grx = Math.floor(rx / step) * step + step * 0.5
+      const gry = Math.floor(ry / step) * step + step * 0.5
+      const bx = cos * grx - sin * gry
+      const by = sin * grx + cos * gry
+      const sx = Math.max(0, Math.min(w - 1, Math.round(bx)))
+      const sy = Math.max(0, Math.min(h - 1, Math.round(by)))
       const si = (sy * w + sx) * 4
       const lum = (0.299 * data[si] + 0.587 * data[si + 1] + 0.114 * data[si + 2]) / 255
       const rMax = step * 0.55
       const rDot = (1 - lum) * rMax
-      const dist = Math.hypot(x - bx, y - by)
+      const dist = Math.hypot(rx - grx, ry - gry)
       const v = dist <= rDot ? 0 : 255
       const di = (y * w + x) * 4
       out[di] = v
@@ -465,36 +541,89 @@ function applyHalftone(data: Uint8ClampedArray, w: number, h: number, dotSize = 
   return out
 }
 
+interface MirageOptions {
+  scaleI: number
+  scaleC: number
+  desatI: number
+  desatC: number
+  weight: number
+  colored: boolean
+}
+
 function applyMirage(
   frontData: Uint8ClampedArray,
   w: number,
   h: number,
   backImg: { data: Uint8ClampedArray; width: number; height: number } | null,
+  opts: MirageOptions,
 ): Uint8ClampedArray {
   const out = new Uint8ClampedArray(frontData.length)
+  const { scaleI, scaleC, desatI, desatC, weight, colored } = opts
+
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const i = (y * w + x) * 4
-      // White background visible image (front)
-      const l1 = 0.299 * frontData[i] + 0.587 * frontData[i + 1] + 0.114 * frontData[i + 2]
-      const wLum = 128 + l1 * 0.5 // compress to [128, 255]
+      const cr0 = frontData[i]
+      const cg0 = frontData[i + 1]
+      const cb0 = frontData[i + 2]
+      const cGray = 0.299 * cr0 + 0.587 * cg0 + 0.114 * cb0
 
-      // Black background hidden image (back)
-      let bLum = 0
-      if (backImg) {
-        const bx = (x / w) * backImg.width
-        const by = (y / h) * backImg.height
-        const [br, bg, bb] = sampleBilinear(backImg.data, backImg.width, backImg.height, bx, by)
-        const l2 = 0.299 * br + 0.587 * bg + 0.114 * bb
-        bLum = l2 * 0.45 // compress to [0, 115]
+      let ir0 = 0
+      let ig0 = 0
+      let ib0 = 0
+      if (backImg && backImg.width > 0 && backImg.height > 0) {
+        const bx = ((x + 0.5) / w) * backImg.width - 0.5
+        const by = ((y + 0.5) / h) * backImg.height - 0.5
+        const [sr, sg, sb] = sampleBilinear(
+          backImg.data,
+          backImg.width,
+          backImg.height,
+          Math.max(0, Math.min(backImg.width - 1, bx)),
+          Math.max(0, Math.min(backImg.height - 1, by)),
+        )
+        ir0 = sr
+        ig0 = sg
+        ib0 = sb
       }
+      const iGray = 0.299 * ir0 + 0.587 * ig0 + 0.114 * ib0
 
-      const alpha = clampByte(255 - wLum + bLum)
-      const gray = alpha === 0 ? 0 : clampByte((bLum * 255) / alpha)
-      out[i] = gray
-      out[i + 1] = gray
-      out[i + 2] = gray
-      out[i + 3] = alpha
+      if (colored) {
+        const il = iGray * scaleI
+        const ir = ir0 * scaleI + (il - ir0 * scaleI) * desatI
+        const ig = ig0 * scaleI + (il - ig0 * scaleI) * desatI
+        const ib = ib0 * scaleI + (il - ib0 * scaleI) * desatI
+
+        const cl = 255 - (255 - cGray) * scaleC
+        const crBase = 255 - (255 - cr0) * scaleC
+        const cgBase = 255 - (255 - cg0) * scaleC
+        const cbBase = 255 - (255 - cb0) * scaleC
+        const cr = crBase + (cl - crBase) * desatC
+        const cg = cgBase + (cl - cgBase) * desatC
+        const cb = cbBase + (cl - cbBase) * desatC
+
+        const a = Math.min(1, Math.max(0, (255 + iGray * scaleI - cl) / 255))
+        const ai = Math.round(255 * a)
+        if (a <= 1e-6 || ai === 0) {
+          out[i] = 0
+          out[i + 1] = 0
+          out[i + 2] = 0
+          out[i + 3] = 0
+        } else {
+          out[i] = clampByte(Math.round(((ir - ai + 255 - cr) * weight + ai - 255 + cr) / a))
+          out[i + 1] = clampByte(Math.round(((ig - ai + 255 - cg) * weight + ai - 255 + cg) / a))
+          out[i + 2] = clampByte(Math.round(((ib - ai + 255 - cb) * weight + ai - 255 + cb) / a))
+          out[i + 3] = clampByte(ai)
+        }
+      } else {
+        const iLum = iGray * scaleI
+        const cLum = 255 - (255 - cGray) * scaleC
+        const alpha = clampByte(Math.round(255 + iLum - cLum))
+        const gray = alpha === 0 ? 0 : clampByte(Math.round((iLum * 255) / alpha))
+        out[i] = gray
+        out[i + 1] = gray
+        out[i + 2] = gray
+        out[i + 3] = alpha
+      }
     }
   }
   return out
@@ -526,20 +655,21 @@ export function applyFilterPipeline(
         break
       case 'binarize':
       case 'binarization':
+      case 'binary':
         curr = applyBinarize(curr, Number(getParam(spec.threshold as number | number[], fi, 128)))
         break
       case 'blur':
-        curr = applyBlur(curr, width, height, Number(getParam(spec.radius as number | number[], fi, 5)))
+        curr = applyBlur(curr, width, height, Number(getParam(spec.radius as number | number[], fi, 10)))
         break
       case 'swirl':
         curr = applySwirl(
           curr,
           width,
           height,
-          Number(getParam(spec.angle as number | number[], fi, 3)),
+          Number(getParam((spec.angle ?? spec.degree) as number | number[], fi, 3)),
           Number(getParam(spec.radius as number | number[], fi, 0)),
-          Number(getParam(spec.center_x as number | number[], fi, 0.5)),
-          Number(getParam(spec.center_y as number | number[], fi, 0.5)),
+          Number(getParam((spec.x ?? spec.center_x) as number | number[], fi, 0.5)),
+          Number(getParam((spec.y ?? spec.center_y) as number | number[], fi, 0.5)),
         )
         break
       case 'bulge':
@@ -550,8 +680,8 @@ export function applyFilterPipeline(
           height,
           Number(getParam(spec.strength as number | number[], fi, 0.5)),
           Number(getParam(spec.radius as number | number[], fi, 0)),
-          Number(getParam(spec.center_x as number | number[], fi, 0.5)),
-          Number(getParam(spec.center_y as number | number[], fi, 0.5)),
+          Number(getParam((spec.x ?? spec.center_x) as number | number[], fi, 0.5)),
+          Number(getParam((spec.y ?? spec.center_y) as number | number[], fi, 0.5)),
         )
         break
       case 'swim':
@@ -559,9 +689,12 @@ export function applyFilterPipeline(
           curr,
           width,
           height,
-          Number(getParam(spec.amount as number | number[], fi, 12)),
+          Number(getParam((spec.amount ?? spec.amplitude) as number | number[], fi, 10)),
           Number(getParam(spec.scale as number | number[], fi, 32)),
           Number(getParam(spec.time as number | number[], fi, fi * 0.5)),
+          Number(getParam(spec.stretch as number | number[], fi, 1)),
+          Number(getParam(spec.angle as number | number[], fi, 0)),
+          Number(getParam(spec.turbulence as number | number[], fi, 1)),
         )
         break
       case 'swing_twist':
@@ -571,46 +704,72 @@ export function applyFilterPipeline(
           height,
           fi,
           Number(spec.index_offset ?? spec.indexOffset ?? 0),
+          Number(getParam((spec.max_angle ?? spec.maxAngle) as number | number[], fi, 0.5)),
+          Number(getParam(spec.amplitude as number | number[], fi, 0.5)),
+          Number(getParam(spec.omega as number | number[], fi, (2 * Math.PI) / 5)),
+          Number(getParam(spec.decay as number | number[], fi, 0.1)),
         )
         break
       case 'contrast':
         curr = applyContrast(
           curr,
-          Number(getParam(spec.contrast as number | number[], fi, 1.2)),
+          Number(getParam(spec.contrast as number | number[], fi, 0)),
           Number(getParam(spec.brightness as number | number[], fi, 0)),
         )
         break
       case 'hsb':
         curr = applyHSB(
           curr,
-          Number(getParam(spec.h as number | number[], fi, 0)),
-          Number(getParam(spec.s as number | number[], fi, 0)),
-          Number(getParam(spec.b as number | number[], fi, 0)),
+          Number(getParam((spec.h ?? spec.hue) as number | number[], fi, 0)),
+          Number(getParam((spec.s ?? spec.saturation) as number | number[], fi, 0)),
+          Number(getParam((spec.b ?? spec.brightness) as number | number[], fi, 0)),
         )
         break
-      case 'oil':
+      case 'oil': {
+        const rangeVal = Number(getParam((spec.range ?? spec.radius) as number | number[], fi, 12))
+        const defaultSkip = rangeVal <= 4 ? 1 : 4
         curr = applyOil(
           curr,
           width,
           height,
-          Number(getParam(spec.range as number | number[], fi, 3)),
-          Number(getParam(spec.levels as number | number[], fi, 20)),
+          rangeVal,
+          Number(getParam(spec.levels as number | number[], fi, 8)),
+          Number(getParam(spec.skip as number | number[], fi, defaultSkip)),
         )
         break
+      }
       case 'noise':
-        curr = applyNoise(curr, Number(getParam(spec.amount as number | number[], fi, 25)))
+        curr = applyNoise(curr, Number(getParam(spec.amount as number | number[], fi, 0.25)))
         break
       case 'denoise':
         curr = applyDenoise(curr, width, height)
         break
       case 'halftone':
       case 'dot_screen':
-        curr = applyHalftone(curr, width, height, Number(getParam(spec.size as number | number[], fi, 6)))
+      case 'dotscreen': {
+        const dotRad = getParam(spec.radius as number | number[], fi, undefined as unknown as number)
+        const dotSize = dotRad !== undefined ? Number(dotRad) * 2 : Number(getParam(spec.size as number | number[], fi, 8))
+        curr = applyHalftone(
+          curr,
+          width,
+          height,
+          dotSize,
+          Number(getParam(spec.angle as number | number[], fi, 0)),
+        )
         break
+      }
       case 'mirage': {
-        const backKey = String(spec.key ?? 'from')
+        const backKeyRaw = getParam((spec.key ?? spec.src ?? spec.default) as string | string[], fi, 'from')
+        const backKey = String(backKeyRaw || 'from')
         const backImg = ctx.getImage ? ctx.getImage(backKey) : null
-        curr = applyMirage(curr, width, height, backImg)
+        curr = applyMirage(curr, width, height, backImg, {
+          scaleI: Number(getParam((spec.inner_scale ?? spec.innerScale) as number | number[], fi, 0.3)),
+          scaleC: Number(getParam((spec.cover_scale ?? spec.coverScale) as number | number[], fi, 0.8)),
+          desatI: Number(getParam((spec.inner_desat ?? spec.innerDesat) as number | number[], fi, 0)),
+          desatC: Number(getParam((spec.cover_desat ?? spec.coverDesat) as number | number[], fi, 0)),
+          weight: Number(getParam(spec.weight as number | number[], fi, 0.7)),
+          colored: Boolean(getParam(spec.colored as boolean | boolean[], fi, true)),
+        })
         break
       }
       default:
